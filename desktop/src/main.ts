@@ -775,6 +775,8 @@ async function initAbout() {
 interface AppDef {
   id: string; name: string; layout: string; urls: string[]; hotkey: string;
   width?: number; height?: number; x?: number; y?: number;
+  // Изолированные сессии: у каждой панели свой профиль куки/логин.
+  separateSessions?: boolean;
 }
 
 // Доли окна (x, y, w, h) — должны совпадать с layout_rects в apps.rs.
@@ -815,6 +817,7 @@ async function initApps() {
   const hotkeyInput = document.getElementById('app-hotkey-input') as HTMLInputElement;
   const urlsBox = document.getElementById('app-urls')!;
   const layoutOpts = document.getElementById('layout-opts')!;
+  const sessInput = document.getElementById('app-sep-sessions') as HTMLInputElement;
 
   let current: AppDef | null = null;
   let layout = 'one';
@@ -856,6 +859,7 @@ async function initApps() {
     layout = LAYOUT_RECTS[def.layout] ? def.layout : 'one';
     nameInput.value = def.name;
     hotkeyInput.value = def.hotkey;
+    sessInput.checked = !!def.separateSessions;
     renderLayoutOpts();
     renderUrls();
     edit.style.display = 'block';
@@ -892,6 +896,7 @@ async function initApps() {
       name: nameInput.value.trim() || 'Приложение',
       layout,
       hotkey: hotkeyInput.value.trim(),
+      separateSessions: sessInput.checked,
     };
     try {
       await invoke('apps_save', { def });

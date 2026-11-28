@@ -34,6 +34,12 @@ pub struct AppDef {
     /// горизонтальный]. None — раскладка пополам.
     #[serde(default)]
     pub splits: Option<Vec<f64>>,
+    /// Изолированные сессии: каждая веб-панель получает свой
+    /// профиль (куки/localStorage/логин) — на одном сайте можно
+    /// войти под разными аккаунтами. false — общий контекст, как
+    /// раньше (все панели всех приложений делят одну сессию).
+    #[serde(default)]
+    pub separate_sessions: bool,
 }
 
 #[derive(Default)]
@@ -174,6 +180,15 @@ fn divider_px(d: &(usize, f64, f64, f64, f64), lw: f64, lh: f64) -> (LogicalPosi
     }
 }
 
+/// Стабильный 16-байтный id дата-стора macOS (WKWebsiteDataStore
+/// forIdentifier) из label панели — sha256(label), первые 16 байт.
+fn session_store_id(label: &str) -> [u8; 16] {
+    use sha2::Digest;
+    sha2::Sha256::digest(label.as_bytes())[..16]
+        .try_into()
+        .expect("sha256 всегда отдаёт 32 байта")
+}
+
 /// Количество панелей в раскладке — для валидации числа url'ов.
 fn panel_count(layout: &str) -> usize {
     match layout {
@@ -207,7 +222,23 @@ fn layout_children(win: &tauri::Window, def: &AppDef) {
             let Ok(u) = tauri::Url::parse(url) else {
                 continue;
             };
-            tauri::webview::WebviewBuilder::new(label, WebviewUrl::External(u))
+            let mut wb = tauri::webview::WebviewBuilder::new(
+                label.clone(),
+                WebviewUrl::External(u),
+            );
+            // Изолированная сессия: у панели свой профиль, куки и
+            // логин не пересекаются с остальными приложениями.
+            if def.separate_sessions {
+                // Windows (WebView2 user data folder) и Linux
+                // (WebKitWebContext) — раздельные каталоги данных.
+                if let Ok(base) = win.app_handle().path().app_local_data_dir() {
+                    wb = wb.data_directory(base.join("apps-sessions").join(&label));
+                }
+                // macOS: data_directory WKWebView игнорирует — вместо
+                // него именованный дата-стор (macOS 14+, ниже — общий).
+                wb = wb.data_store_identifier(session_store_id(&label));
+            }
+            wb
         };
         // Микрофон/камера для встроенных приложений (звонки и т.п.).
         let wv = wv
@@ -444,16 +475,34 @@ pub fn apps_save(app: AppHandle, def: AppDef) -> Result<(), String> {
             return Err(format!("некорректная ссылка: {u}"));
         }
     }
-    let st = app.state::<AppsState>();
-    if let Ok(mut list) = st.list.lock() {
-        if let Some(d) = list.iter_mut().find(|d| d.id == def.id) {
-            *d = def;
-        } else {
-            list.push(def);
+    let id = def.id.clone();
+    let mut session_mode_changed = false;
+    {
+        let st = app.state::<AppsState>();
+        if let Ok(mut list) = st.list.lock() {
+            if let Some(d) = list.iter_mut().find(|d| d.id == def.id) {
+                session_mode_changed = d.separate_sessions != def.separate_sessions;
+                *d = def;
+            } else {
+                list.push(def);
+            }
         }
     }
-    drop(st);
     persist(&app);
+    // Смена режима сессии у живых вебвью невозможна — пересоздаём
+    // окно (только если оно было открыто — иначе просто закрываем).
+    if session_mode_changed {
+        let label = format!("app-{id}");
+        if let Some(win) = app.get_window(&label) {
+            let was_visible = win.is_visible().unwrap_or(false);
+            let _ = win.destroy();
+            if was_visible {
+                if let Some(def) = find(&app, &id) {
+                    open_window(&app, &def);
+                }
+            }
+        }
+    }
     refresh_hotkeys(&app);
     crate::rebuild_tray(&app);
     Ok(())
@@ -465,6 +514,18 @@ pub fn apps_delete(app: AppHandle, id: String) -> Result<(), String> {
         let _ = win.destroy();
     }
     kill_terms(&app, &id);
+    // Подчистить изолированные профили панелей (Windows/Linux);
+    // на macOS WKWebsiteDataStore остаётся — у tauri нет api для удаления.
+    if let Ok(base) = app.path().app_local_data_dir() {
+        let prefix = format!("app-{id}-");
+        if let Ok(rd) = std::fs::read_dir(base.join("apps-sessions")) {
+            for entry in rd.flatten() {
+                if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+    }
     let st = app.state::<AppsState>();
     if let Ok(mut list) = st.list.lock() {
         list.retain(|d| d.id != id);

@@ -1,7 +1,7 @@
 {
   "name": "myai-desktop",
   "private": true,
-  "version": "1.9.22",
+  "version": "1.9.30",
   "type": "module",
   "scripts": {
     "dev": "vite",

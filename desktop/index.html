@@ -116,6 +116,12 @@
       .layout-opt.active { border-color: #7aa2ff; color: #eee; }
       .layout-opt .app-preview { height: 56px; margin-bottom: 4px; }
       #app-edit .row { display: flex; gap: 8px; margin-top: 16px; }
+      #app-edit label.app-check {
+        display: flex; align-items: center; gap: 8px;
+        text-transform: none; font-size: 13px; color: #ddd; margin-top: 14px;
+      }
+      #app-edit label.app-check input { width: auto; margin: 0; }
+      #app-edit .check-hint { font-size: 11px; color: #888; margin-top: 4px; }
       #app-edit button {
         padding: 8px 14px; border: 0; border-radius: 6px; cursor: pointer;
         background: #1a73e8; color: #fff;
@@ -203,6 +209,8 @@
         <label>Отображение</label>
         <div class="layout-opts" id="layout-opts"></div>
         <div id="app-urls"></div>
+        <label class="app-check"><input type="checkbox" id="app-sep-sessions" /> Изолированные сессии</label>
+        <div class="check-hint">У каждой панели свой профиль (куки/логин) — на одном сайте можно войти под разными аккаунтами. На macOS требуется 14+.</div>
         <label>Горячая клавиша открытия</label>
         <input id="app-hotkey-input" placeholder="ctrl+shift+1" readonly />
         <div class="row">
