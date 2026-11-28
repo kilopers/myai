@@ -486,7 +486,7 @@ pub fn apps_save(app: AppHandle, def: AppDef) -> Result<(), String> {
             } else {
                 list.push(def);
             }
-        }
+        };
     }
     persist(&app);
     // Смена режима сессии у живых вебвью невозможна — пересоздаём

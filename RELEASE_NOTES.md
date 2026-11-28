@@ -6,6 +6,14 @@
 Актуальная версия — в файле `VERSION`.
 
 
+## 1.9.31
+
+- Фикс сборки десктопа (borrow `st` в apps_save) и composer audit:
+  обновлены web-token/jwt-library 4.2.4→4.2.8 и symfony/*
+  до 8.1.12/13 (CVE-2026-133743/133746/133754/133755 и адвизори
+  jwt-framework от 08.11.2026) — CI server job падал на security
+  audit, desktop job — на cargo check.
+
 ## 1.9.30
 
 - Десктоп «Мои приложения»: у панелей была общая сессия (один
