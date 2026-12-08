@@ -23,6 +23,7 @@ import PublicPasswordPage from './pages/PublicPasswordPage';
 import NotesPage from './pages/NotesPage';
 import ConnectionsPage from './pages/ConnectionsPage';
 import TerminalPage from './pages/TerminalPage';
+import RdpDesktopPage from './pages/RdpDesktopPage';
 
 function Protected({ children, adminOnly = false, allowPasswordChange = false }) {
   const { user, loading } = useAuth();
@@ -97,6 +98,7 @@ export default function App() {
         <Route path="/notes" element={<NotesPage />} />
         <Route path="/connections" element={<ConnectionsPage />} />
         <Route path="/connections/:id/terminal" element={<TerminalPage />} />
+        <Route path="/connections/rdp/:id" element={<RdpDesktopPage />} />
         <Route path="/boards" element={<BoardsPage />} />
         <Route path="/boards/:id" element={<BoardPage />} />
         <Route path="/settings" element={<SettingsPage />} />

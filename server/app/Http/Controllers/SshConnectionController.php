@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\RdpConnection;
 use App\Models\SshConnection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -130,6 +131,7 @@ class SshConnectionController extends Controller
 
         $ticket = Str::random(48);
         Cache::put("term-ticket:$ticket", [
+            'kind' => 'ssh',
             'connection_id' => $sshConnection->id,
             'user_id' => $request->user()->id,
             'password_override' => $validated['password'] ?? null,
@@ -157,12 +159,32 @@ class SshConnectionController extends Controller
             return response()->json(['message' => 'Ticket expired or already used'], 410);
         }
 
+        // Развилка по типу подключения: у ssh и rdp общий ticket-флоу,
+        // разные креды для моста (rdp — domain, без ключей)
+        $kind = $payload['kind'] ?? 'ssh';
+        if ($kind === 'rdp') {
+            $connection = RdpConnection::find($payload['connection_id']);
+            if ($connection === null) {
+                return response()->json(['message' => 'Connection not found'], 404);
+            }
+
+            return response()->json([
+                'kind' => 'rdp',
+                'host' => $connection->host,
+                'port' => $connection->port,
+                'login' => $connection->login,
+                'domain' => $connection->domain,
+                'password' => $payload['password_override'] ?? $connection->password,
+            ]);
+        }
+
         $connection = SshConnection::find($payload['connection_id']);
         if ($connection === null) {
             return response()->json(['message' => 'Connection not found'], 404);
         }
 
         return response()->json([
+            'kind' => 'ssh',
             'host' => $connection->host,
             'port' => $connection->port,
             'login' => $connection->login,

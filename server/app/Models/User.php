@@ -108,6 +108,14 @@ class User extends Authenticatable
     }
 
     /**
+     * @return HasMany<RdpConnection, $this>
+     */
+    public function rdpConnections(): HasMany
+    {
+        return $this->hasMany(RdpConnection::class);
+    }
+
+    /**
      * @return HasMany<Board, $this>
      */
     public function boards(): HasMany

@@ -21,12 +21,15 @@
  */
 
 const http = require('node:http');
+const net = require('node:net');
 const { WebSocketServer } = require('ws');
 const { Client } = require('ssh2');
 
 const PORT = Number(process.env.PORT || 8080);
 const API_URL = (process.env.API_URL || 'http://web').replace(/\/$/, '');
 const TOKEN = process.env.TERMINAL_INTERNAL_TOKEN || '';
+const GUACD_HOST = process.env.GUACD_HOST || 'guacd';
+const GUACD_PORT = Number(process.env.GUACD_PORT || 4822);
 
 if (!TOKEN) {
   console.error('TERMINAL_INTERNAL_TOKEN не задан — мост не сможет обменять тикет, выходим.');
@@ -77,9 +80,24 @@ const server = http.createServer((req, res) => {
   res.end();
 });
 
-const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
+// Два ws-эндпоинта на одном http-сервере: /term-ws — SSH (xterm.js),
+// /rdp-ws — RDP (guacamole protocol к guacd). noServer + ручной upgrade,
+// чтобы маршрутизировать по пути.
+const wssSsh = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+// clipboard-синк клиента guacamole может быть крупным
+const wssRdp = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
 
-wss.on('connection', (ws, req) => {
+server.on('upgrade', (req, socket, head) => {
+  const { pathname } = new URL(req.url, 'http://x');
+  const wss = pathname === '/rdp-ws' ? wssRdp : pathname === '/term-ws' ? wssSsh : null;
+  if (!wss) {
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+});
+
+wssSsh.on('connection', (ws, req) => {
   const url = new URL(req.url, 'http://x');
   const ticket = url.searchParams.get('ticket') || '';
 
@@ -202,6 +220,228 @@ wss.on('connection', (ws, req) => {
     else fatal(`Не удалось получить параметры подключения: ${err.message}`);
   });
 });
+
+/* ============================ RDP (guacd) ============================
+ * Протокол Guacamole — текстовый: инструкции вида
+ *   len.element,len.element,...;  (len — число Unicode-символов!)
+ * Мост выполняет handshake с guacd сам (креды не покидают серверную
+ * часть), после ready становится прозрачной трубой ws↔tcp.
+ */
+
+/** Кодирование инструкции: элементы → "len.el,len.el;". */
+function guacEncode(elements) {
+  return elements.map((el) => `${String(el).length}.${String(el)}`).join(',') + ';';
+}
+
+/**
+ * Парсер инструкций из потока строк. Копит буфер, отдаёт массивы
+ * элементов по полным инструкциям; хвост (незавершённое) остаётся
+ * в буфере — достаётся remainder() при переходе в raw-режим.
+ */
+function guacParser(onInstruction) {
+  let buffer = '';
+  return {
+    push(chunk) {
+      buffer += chunk;
+      // Разбор строго последовательный по длинам: значение элемента
+      // может само содержать ',' или ';' — indexOf тут не подходит.
+      for (;;) {
+        const elements = [];
+        let i = 0;
+        let complete = false;
+        while (i < buffer.length) {
+          const dot = buffer.indexOf('.', i);
+          if (dot === -1) break; // число длины ещё не доехало
+          const len = Number(buffer.slice(i, dot));
+          if (!Number.isInteger(len) || len < 0) return; // мусор — ждать бессмысленно
+          const start = dot + 1;
+          if (buffer.length < start + len + 1) break; // ждём продолжения
+          elements.push(buffer.slice(start, start + len));
+          const term = buffer[start + len];
+          if (term === ';') { complete = true; i = start + len + 1; break; }
+          if (term === ',') { i = start + len + 1; continue; }
+          return; // повреждённый поток
+        }
+        if (!complete) return;
+        buffer = buffer.slice(i);
+        if (elements.length > 0) onInstruction(elements);
+      }
+    },
+    remainder() {
+      const rest = buffer;
+      buffer = '';
+      return rest;
+    },
+  };
+}
+
+/** Читабельная ошибка guacd по коду статуса. */
+function guacdErrorText(message, status) {
+  const code = Number(status);
+  const table = {
+    512: 'Ошибка guacd (upstream)',
+    513: 'Хост недостижим или RDP не отвечает',
+    514: 'Соединение разорвано удалённым хостом',
+    515: 'Хост отклонил подключение (порт 3389 закрыт?)',
+    516: 'Таймаут подключения к хосту',
+    519: 'Ошибка аутентификации: неверный логин или пароль',
+    521: 'Сессия завершена удалённым хостом',
+    771: 'TLS-сертификат хоста не прошёл проверку',
+  };
+  const known = table[code];
+  const base = message && message !== 'undefined' ? String(message) : '';
+  if (known) return base ? `${known} (${base})` : known;
+  return base ? `Ошибка RDP: ${base}` : `Ошибка RDP (код ${status})`;
+}
+
+/** Обработчик /rdp-ws: handshake с guacd, затем труба ws↔tcp. */
+function handleRdpConnection(ws, req) {
+  const url = new URL(req.url, 'http://x');
+  const ticket = url.searchParams.get('ticket') || '';
+
+  const fatal = (message) => {
+    if (ws.readyState === ws.OPEN) ws.send(guacEncode(['error', message, 0]));
+    ws.close();
+  };
+
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(ticket)) {
+    fatal('Некорректный тикет сессии');
+    return;
+  }
+
+  // Геометрия экрана — фронт знает размер контейнера заранее и шлёт в query
+  const width = Math.min(Math.max(Number(url.searchParams.get('width')) || 1920, 200), 8192);
+  const height = Math.min(Math.max(Number(url.searchParams.get('height')) || 1080, 200), 8192);
+  const dpi = Math.min(Math.max(Number(url.searchParams.get('dpi')) || 96, 48), 480);
+
+  let closed = false;
+  let piping = false;
+  let guacSocket = null;
+  let pendingClient = []; // инструкции браузера до готовности трубы
+
+  const closeAll = () => {
+    if (closed) return;
+    closed = true;
+    try { if (guacSocket) guacSocket.destroy(); } catch {}
+    try { ws.close(); } catch {}
+  };
+
+  ws.on('close', closeAll);
+  ws.on('error', closeAll);
+
+  ws.on('message', (raw) => {
+    const text = raw.toString();
+    if (piping && guacSocket) {
+      guacSocket.write(text, 'utf8');
+    } else if (pendingClient.join('').length < 512 * 1024) {
+      pendingClient.push(text);
+    }
+  });
+
+  redeemTicket(ticket).then((creds) => {
+    if (closed) return;
+    if ((creds.kind || 'ssh') !== 'rdp') {
+      fatal('Тикет выдан не для RDP-подключения');
+      return;
+    }
+
+    guacSocket = net.createConnection({ host: GUACD_HOST, port: GUACD_PORT, timeout: 10000 });
+    guacSocket.setEncoding('utf8');
+    guacSocket.setNoDelay(true);
+
+    let handshakeDone = false;
+    const handshakeTimer = setTimeout(() => {
+      if (!handshakeDone) fatal('Таймаут handshake с guacd');
+      closeAll();
+    }, 15000);
+
+    const parser = guacParser((elements) => {
+      const opcode = elements[0];
+      if (opcode === 'args') {
+        // Первый элемент — версия протокола, дальше — имена параметров.
+        // Отвечаем size/audio/video/image, затем connect со значениями
+        // строго в порядке имён из args.
+        const names = elements.slice(2);
+        const values = {
+          hostname: creds.host,
+          port: String(creds.port || 3389),
+          username: creds.login || '',
+          password: creds.password || '',
+          domain: creds.domain || '',
+          security: 'any', // guacd сам подберёт NLA/TLS/RDP
+          'ignore-cert': 'true',
+          width: String(width),
+          height: String(height),
+          dpi: String(dpi),
+        };
+        guacSocket.write(guacEncode(['size', width, height, dpi]), 'utf8');
+        guacSocket.write(guacEncode(['audio']), 'utf8');
+        guacSocket.write(guacEncode(['video']), 'utf8');
+        guacSocket.write(guacEncode(['image', 'image/png', 'image/jpeg', 'image/webp']), 'utf8');
+        guacSocket.write(
+          guacEncode(['connect', ...names.map((n) => values[n] ?? '')]),
+          'utf8',
+        );
+      } else if (opcode === 'ready') {
+        clearTimeout(handshakeTimer);
+        handshakeDone = true;
+        // Всё, что пришло после ready (первые инструкции экрана) —
+        // хвост буфера: отдаём в ws первым, затем переходим в трубу.
+        const tail = parser.remainder();
+        // ready-инструкцию браузер ждёт тоже — она часть протокола клиента
+        ws.send(guacEncode(elements));
+        if (tail) ws.send(tail);
+        piping = true;
+        for (const chunk of pendingClient) guacSocket.write(chunk, 'utf8');
+        pendingClient = [];
+        wirePipe();
+      } else if (opcode === 'error') {
+        clearTimeout(handshakeTimer);
+        fatal(guacdErrorText(elements[1], elements[2]));
+        closeAll();
+      } else if (opcode === 'disconnect' && !handshakeDone) {
+        clearTimeout(handshakeTimer);
+        fatal('guacd разорвал handshake');
+        closeAll();
+      }
+      // прочее до ready (ping и т.п.) — игнорируем
+    });
+
+    function wirePipe() {
+      guacSocket.removeAllListeners('data');
+      guacSocket.on('data', (chunk) => {
+        if (ws.readyState === ws.OPEN) ws.send(chunk);
+      });
+    }
+
+    guacSocket.on('data', (chunk) => {
+      if (!piping) parser.push(chunk);
+    });
+    guacSocket.on('error', (err) => {
+      if (!handshakeDone) {
+        clearTimeout(handshakeTimer);
+        fatal(`guacd недоступен: ${err.message}`);
+      }
+      closeAll();
+    });
+    guacSocket.on('close', () => {
+      if (!closed) {
+        if (!handshakeDone) clearTimeout(handshakeTimer);
+        closeAll();
+      }
+    });
+    guacSocket.on('connect', () => {
+      // select rdp — просим у guacd список параметров протокола
+      guacSocket.write(guacEncode(['select', 'rdp']), 'utf8');
+    });
+  }).catch((err) => {
+    if (err && err.status === 410) fatal('Тикет сессии истёк или уже использован — переподключитесь');
+    else if (err && err.status === 401) fatal('Ошибка авторизации терминального сервиса');
+    else fatal(`Не удалось получить параметры подключения: ${err.message}`);
+  });
+}
+
+wssRdp.on('connection', handleRdpConnection);
 
 server.listen(PORT, () => {
   console.log(`terminal bridge listening on :${PORT}`);

@@ -23,6 +23,7 @@ use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\PublicBoardController;
 use App\Http\Controllers\PublicShareController;
 use App\Http\Controllers\PushSubscriptionController;
+use App\Http\Controllers\RdpConnectionController;
 use App\Http\Controllers\ScreenshotController;
 use App\Http\Controllers\ShareLinkController;
 use App\Http\Controllers\SshConnectionController;
@@ -132,6 +133,9 @@ Route::middleware('auth:sanctum')->group(function () {
     // Справочник SSH-подключений + выдача одноразового тикета сессии
     Route::apiResource('ssh-connections', SshConnectionController::class)->only(['index', 'store', 'show', 'update', 'destroy']);
     Route::post('ssh-connections/{sshConnection}/session', [SshConnectionController::class, 'session']);
+    // Справочник RDP-подключений + тикет сессии (kind=rdp, v1.11.0)
+    Route::apiResource('rdp-connections', RdpConnectionController::class)->only(['index', 'store', 'show', 'update', 'destroy']);
+    Route::post('rdp-connections/{rdpConnection}/session', [RdpConnectionController::class, 'session']);
     Route::post('/password-generators/generate-batch', [PasswordGeneratorController::class, 'generateBatch']);
     Route::post('/password-generators/{passwordGenerator}/generate', [PasswordGeneratorController::class, 'generate']);
     Route::apiResource('boards', BoardController::class)->only(['index', 'store', 'update', 'destroy']);

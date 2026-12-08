@@ -156,7 +156,19 @@ services:
       # web — nginx контейнер, проксирующий /api на php-fpm app
       API_URL: http://web
       TERMINAL_INTERNAL_TOKEN: ${TERMINAL_INTERNAL_TOKEN:-}
+      GUACD_HOST: guacd
+      GUACD_PORT: "4822"
     labels: *watchtower-label
+    depends_on:
+      - guacd
+    restart: unless-stopped
+
+  # Apache Guacamole daemon (v1.11.0): говорит по RDP с хостами,
+  # наружу отдаёт текстовый guacamole-протокол для terminal-моста.
+  # Публичный образ с Docker Hub — watchtower-метку НЕ ставим (не наш
+  # GHCR, обновления не требуются), пин версии как у mysql.
+  guacd:
+    image: guacamole/guacd:1.5.5
     restart: unless-stopped
 
   db:
