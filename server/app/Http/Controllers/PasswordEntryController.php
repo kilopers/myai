@@ -22,6 +22,7 @@ class PasswordEntryController extends Controller
         $validated = $request->validate([
             'password_folder_id' => ['nullable', 'integer'],
             'q' => ['nullable', 'string', 'max:200'],
+            'all' => ['sometimes', 'boolean'],
         ]);
 
         $entries = $request->user()->passwordEntries()
@@ -36,10 +37,14 @@ class PasswordEntryController extends Controller
                     ->orWhere('note', 'like', $like)
                     ->orWhereHas('folder', fn ($f) => $f->where('name', 'like', $like)));
             })
-            ->orderBy('name')
-            ->paginate(20);
+            ->orderBy('name');
 
-        return JsonResource::collection($entries);
+        // ?all=1 — весь список без пагинации (селекты, как boards ?all=1)
+        if ($validated['all'] ?? false) {
+            return JsonResource::collection($entries->get());
+        }
+
+        return JsonResource::collection($entries->paginate(20));
     }
 
     public function store(Request $request): JsonResponse

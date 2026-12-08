@@ -46,6 +46,8 @@ class SshConnectionController extends Controller
             'port' => ['sometimes', 'integer', 'min:1', 'max:65535'],
             'login' => ['required', 'string', 'max:300'],
             'password' => ['nullable', 'string', 'max:2000'],
+            'private_key' => ['nullable', 'string', 'max:16000'],
+            'key_passphrase' => ['nullable', 'string', 'max:2000'],
             'note' => ['nullable', 'string', 'max:5000'],
         ]);
 
@@ -63,14 +65,29 @@ class SshConnectionController extends Controller
             'host' => ['sometimes', 'string', 'max:300'],
             'port' => ['sometimes', 'integer', 'min:1', 'max:65535'],
             'login' => ['sometimes', 'string', 'max:300'],
-            // nullable+exclude_if: пусто при правке = «не менять пароль»
+            // Пустой секрет при правке = «не менять»; сброс — явный
+            // флаг clear_<поле> (фронт шлёт при очистке поля).
             'password' => ['nullable', 'string', 'max:2000'],
+            'private_key' => ['nullable', 'string', 'max:16000'],
+            'key_passphrase' => ['nullable', 'string', 'max:2000'],
+            'clear_password' => ['sometimes', 'boolean'],
+            'clear_private_key' => ['sometimes', 'boolean'],
             'note' => ['nullable', 'string', 'max:5000'],
         ]);
 
-        if (($validated['password'] ?? null) === null) {
-            unset($validated['password']);
+        foreach (['password', 'private_key', 'key_passphrase'] as $secret) {
+            if (($validated[$secret] ?? null) === null) {
+                unset($validated[$secret]);
+            }
         }
+        if ($validated['clear_password'] ?? false) {
+            $validated['password'] = null;
+        }
+        if ($validated['clear_private_key'] ?? false) {
+            $validated['private_key'] = null;
+            $validated['key_passphrase'] = null;
+        }
+        unset($validated['clear_password'], $validated['clear_private_key']);
 
         $sshConnection->update($validated);
 
@@ -86,6 +103,14 @@ class SshConnectionController extends Controller
         return response()->json(['message' => 'Deleted.']);
     }
 
+    /** Карточка подключения (без секретов — только флаги has_*). */
+    public function show(Request $request, SshConnection $sshConnection): JsonResource
+    {
+        abort_unless($sshConnection->user_id === $request->user()->id, 403);
+
+        return new JsonResource($sshConnection);
+    }
+
     /**
      * Одноразовый тикет терминальной сессии (TTL 60 c): браузер несёт его
      * в ws-подключение к terminal-сервису, а тот обменивает тикет на креды
@@ -96,10 +121,18 @@ class SshConnectionController extends Controller
     {
         abort_unless($sshConnection->user_id === $request->user()->id, 403);
 
+        // Необязательный пароль сессии: у подключения без сохранённых
+        // секретов фронт спрашивает пароль в модалке и шлёт его сюда
+        // разово — в БД он не пишется, живёт только в тикете 60 с.
+        $validated = $request->validate([
+            'password' => ['nullable', 'string', 'max:2000'],
+        ]);
+
         $ticket = Str::random(48);
         Cache::put("term-ticket:$ticket", [
             'connection_id' => $sshConnection->id,
             'user_id' => $request->user()->id,
+            'password_override' => $validated['password'] ?? null,
         ], 60);
 
         return response()->json(['ticket' => $ticket], 201);
@@ -133,7 +166,9 @@ class SshConnectionController extends Controller
             'host' => $connection->host,
             'port' => $connection->port,
             'login' => $connection->login,
-            'password' => $connection->password,
+            'password' => $payload['password_override'] ?? $connection->password,
+            'private_key' => $connection->private_key,
+            'key_passphrase' => $connection->key_passphrase,
         ]);
     }
 }

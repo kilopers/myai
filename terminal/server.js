@@ -54,6 +54,12 @@ function sshErrorText(err) {
     return 'Ошибка аутентификации: неверный логин или пароль';
   }
   if (/ECONNREFUSED/.test(msg)) return 'Подключение отклонено удалённым хостом (порт закрыт?)';
+  if (/passphrase/i.test(msg) || /no passphrase/i.test(msg) || /encrypted private/i.test(msg)) {
+    return 'Ключ зашифрован: неверная или отсутствующая парольная фраза ключа';
+  }
+  if (/cannot parse|parseKey|unsupported key/i.test(msg)) {
+    return 'Не удалось разобрать приватный ключ — проверьте формат (PEM/OpenSSH)';
+  }
   if (/ETIMEDOUT|Timed out|timeout/i.test(msg)) return 'Таймаут подключения — хост недоступен';
   if (/EHOSTUNREACH|ENETUNREACH/.test(msg)) return 'Хост недостижим (сеть/маршрут)';
   if (/ENOTFOUND|EAI_AGAIN/.test(msg)) return 'Не удалось разрешить имя хоста (DNS)';
@@ -175,11 +181,15 @@ wss.on('connection', (ws, req) => {
         closeAll();
       }
     });
+    // Авторизация: ключ (с необязательной passphrase) и/или пароль —
+    // что задано, то и передаём; ssh2 перебирает доступные методы.
     conn.connect({
       host: creds.host,
       port: creds.port || 22,
       username: creds.login,
       password: creds.password || undefined,
+      privateKey: creds.private_key || undefined,
+      passphrase: creds.key_passphrase || undefined,
       readyTimeout: 15000,
       keepaliveInterval: 30000,
       keepaliveCountMax: 3,

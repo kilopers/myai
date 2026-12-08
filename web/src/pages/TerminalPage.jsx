@@ -1,13 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, Button, Chip, IconButton, Link, Tooltip } from '@mui/material';
+import {
+  Box,
+  Button,
+  Chip,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  IconButton,
+  Link,
+  TextField,
+  Tooltip,
+  Typography,
+} from '@mui/material';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import ContentPasteIcon from '@mui/icons-material/ContentPaste';
-import { Link as RouterLink, useParams } from 'react-router-dom';
+import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { ClipboardAddon } from '@xterm/addon-clipboard';
 import '@xterm/xterm/css/xterm.css';
 import client from '../api/client';
+import AppDialog from '../components/AppDialog';
 import PageHeader from '../components/PageHeader';
 
 /**
@@ -17,6 +30,7 @@ import PageHeader from '../components/PageHeader';
  */
 export default function TerminalPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const boxRef = useRef(null);
   const termRef = useRef(null);
   const wsRef = useRef(null);
@@ -25,15 +39,27 @@ export default function TerminalPage() {
   const [status, setStatus] = useState('connecting'); // connecting|open|closed|error
   const [statusText, setStatusText] = useState('Подключение…');
   const [session, setSession] = useState(0); // бамп — переподключение
+  // Пароль сессии: у подключения без сохранённых секретов спрашиваем
+  // в модалке до подключения; живёт только в ref, разово уходит в тикет.
+  const passRef = useRef('');
+  const [askPass, setAskPass] = useState(false);
+  const [passInput, setPassInput] = useState('');
 
-  // Подпись подключения для шапки
+  // Карточка подключения: имя для шапки + флаги авторизации. Если
+  // секретов нет — сначала модалка ввода пароля, потом подключение.
   useEffect(() => {
-    client.get('/api/ssh-connections', { params: { q: '', page: 1 } })
+    client.get(`/api/ssh-connections/${id}`)
       .then(({ data }) => {
-        const row = (data.data ?? []).find((r) => String(r.id) === String(id));
-        if (row) setInfo(row);
+        const row = data.data;
+        setInfo(row);
+        if (!row.has_password && !row.has_private_key && !passRef.current) {
+          setAskPass(true);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        setStatus('error');
+        setStatusText('Подключение не найдено');
+      });
   }, [id]);
 
   const connect = useCallback(() => {
@@ -66,9 +92,14 @@ export default function TerminalPage() {
     let disposed = false;
 
     const openWs = async () => {
+      // Ждём решения модалки: секретов нет, пароль ещё не введён
+      if (info && !info.has_password && !info.has_private_key && !passRef.current) {
+        return;
+      }
       let ticket;
       try {
-        const { data } = await client.post(`/api/ssh-connections/${id}/session`);
+        const body = passRef.current ? { password: passRef.current } : {};
+        const { data } = await client.post(`/api/ssh-connections/${id}/session`, body);
         ticket = data.ticket;
       } catch {
         setStatus('error');
@@ -154,7 +185,12 @@ export default function TerminalPage() {
     };
   }, [id]);
 
-  useEffect(() => connect(), [connect, session]);
+  // Коннектимся только после загрузки карточки: от флагов has_*
+  // зависит, нужен ли пароль сессии из модалки.
+  useEffect(() => {
+    if (!info) return undefined;
+    return connect();
+  }, [connect, session, info]);
 
   /** Кнопка «Вставить»: clipboard API — HTTPS, denial обрабатываем. */
   const paste = async () => {
@@ -204,6 +240,45 @@ export default function TerminalPage() {
           </>
         }
       />
+      <AppDialog open={askPass} onClose={() => navigate('/connections')} maxWidth="xs" fullWidth>
+        <DialogTitle>Пароль для {info?.login}@{info?.host}</DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 2 }}>
+          <Typography variant="body2" color="text.secondary">
+            В подключении не сохранены ни пароль, ни ключ. Введите пароль —
+            он используется один раз для этой сессии и нигде не сохраняется.
+          </Typography>
+          <TextField
+            autoFocus
+            label="Пароль"
+            type="password"
+            value={passInput}
+            onChange={(e) => setPassInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && passInput) {
+                passRef.current = passInput;
+                setAskPass(false);
+                setSession((v) => v + 1);
+              }
+            }}
+            fullWidth
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => navigate('/connections')}>Отмена</Button>
+          <Button
+            variant="contained"
+            disabled={!passInput}
+            onClick={() => {
+              passRef.current = passInput;
+              setAskPass(false);
+              setSession((v) => v + 1);
+            }}
+          >
+            Подключиться
+          </Button>
+        </DialogActions>
+      </AppDialog>
+
       <Box
         ref={boxRef}
         sx={{

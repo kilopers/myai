@@ -130,7 +130,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::delete('password-entries/{passwordEntry}/share-link', [PasswordEntryController::class, 'revokeShareLink']);
     Route::apiResource('password-generators', PasswordGeneratorController::class)->only(['index', 'store', 'update', 'destroy']);
     // Справочник SSH-подключений + выдача одноразового тикета сессии
-    Route::apiResource('ssh-connections', SshConnectionController::class)->only(['index', 'store', 'update', 'destroy']);
+    Route::apiResource('ssh-connections', SshConnectionController::class)->only(['index', 'store', 'show', 'update', 'destroy']);
     Route::post('ssh-connections/{sshConnection}/session', [SshConnectionController::class, 'session']);
     Route::post('/password-generators/generate-batch', [PasswordGeneratorController::class, 'generateBatch']);
     Route::post('/password-generators/{passwordGenerator}/generate', [PasswordGeneratorController::class, 'generate']);
