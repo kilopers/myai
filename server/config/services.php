@@ -40,6 +40,12 @@ return [
         'token' => env('RELEASE_SYNC_TOKEN'),
     ],
 
+    // Внутренний токен terminal-сервиса: обмен одноразового тикета
+    // терминальной сессии на SSH-креды (docker-сеть, не для браузера)
+    'terminal' => [
+        'internal_token' => env('TERMINAL_INTERNAL_TOKEN'),
+    ],
+
     // Web Push (уведомления досок-PWA): VAPID-ключи.
     // Сгенерировать пару: php artisan tinker --execute \
     //   'print_r(Minishlink\WebPush\VAPID::createVapidKeys());'

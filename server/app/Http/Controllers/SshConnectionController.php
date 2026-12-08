@@ -1,0 +1,139 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\SshConnection;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
+
+class SshConnectionController extends Controller
+{
+    /**
+     * Весь справочник подключений юзера; q ищет по названию, хосту,
+     * логину и заметке. Выдача постраничная по 20 записей.
+     * Пароль НИКОГДА не попадает в эти ответы (hidden в модели).
+     */
+    public function index(Request $request): AnonymousResourceCollection
+    {
+        $validated = $request->validate([
+            'q' => ['nullable', 'string', 'max:200'],
+        ]);
+
+        $connections = $request->user()->sshConnections()
+            ->when($validated['q'] ?? null, function ($query, $term) {
+                $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $term).'%';
+                $query->where(fn ($q) => $q
+                    ->where('name', 'like', $like)
+                    ->orWhere('host', 'like', $like)
+                    ->orWhere('login', 'like', $like)
+                    ->orWhere('note', 'like', $like));
+            })
+            ->orderBy('name')
+            ->paginate(20);
+
+        return JsonResource::collection($connections);
+    }
+
+    public function store(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:200'],
+            'host' => ['required', 'string', 'max:300'],
+            'port' => ['sometimes', 'integer', 'min:1', 'max:65535'],
+            'login' => ['required', 'string', 'max:300'],
+            'password' => ['nullable', 'string', 'max:2000'],
+            'note' => ['nullable', 'string', 'max:5000'],
+        ]);
+
+        $connection = $request->user()->sshConnections()->create($validated);
+
+        return (new JsonResource($connection))->response()->setStatusCode(201);
+    }
+
+    public function update(Request $request, SshConnection $sshConnection): JsonResource
+    {
+        abort_unless($sshConnection->user_id === $request->user()->id, 403);
+
+        $validated = $request->validate([
+            'name' => ['sometimes', 'string', 'max:200'],
+            'host' => ['sometimes', 'string', 'max:300'],
+            'port' => ['sometimes', 'integer', 'min:1', 'max:65535'],
+            'login' => ['sometimes', 'string', 'max:300'],
+            // nullable+exclude_if: пусто при правке = «не менять пароль»
+            'password' => ['nullable', 'string', 'max:2000'],
+            'note' => ['nullable', 'string', 'max:5000'],
+        ]);
+
+        if (($validated['password'] ?? null) === null) {
+            unset($validated['password']);
+        }
+
+        $sshConnection->update($validated);
+
+        return new JsonResource($sshConnection);
+    }
+
+    public function destroy(Request $request, SshConnection $sshConnection): JsonResponse
+    {
+        abort_unless($sshConnection->user_id === $request->user()->id, 403);
+
+        $sshConnection->delete();
+
+        return response()->json(['message' => 'Deleted.']);
+    }
+
+    /**
+     * Одноразовый тикет терминальной сессии (TTL 60 c): браузер несёт его
+     * в ws-подключение к terminal-сервису, а тот обменивает тикет на креды
+     * через внутренний эндпоинт /api/internal/terminal-tickets/{ticket}.
+     * Пароль по этой цепочке никогда не доходит до браузера.
+     */
+    public function session(Request $request, SshConnection $sshConnection): JsonResponse
+    {
+        abort_unless($sshConnection->user_id === $request->user()->id, 403);
+
+        $ticket = Str::random(48);
+        Cache::put("term-ticket:$ticket", [
+            'connection_id' => $sshConnection->id,
+            'user_id' => $request->user()->id,
+        ], 60);
+
+        return response()->json(['ticket' => $ticket], 201);
+    }
+
+    /**
+     * Внутренний эндпоинт для terminal-сервиса (docker-сеть): разовый
+     * обмен тикета на параметры SSH-подключения. Доступ — только по
+     * заголовку X-Terminal-Token (env TERMINAL_INTERNAL_TOKEN).
+     * Тикет одноразовый: Cache::pull атомарно достаёт и удаляет.
+     */
+    public function redeemTicket(Request $request, string $ticket): JsonResponse
+    {
+        $expected = (string) config('services.terminal.internal_token', '');
+        $given = (string) $request->header('X-Terminal-Token', '');
+        if ($expected === '' || ! hash_equals($expected, $given)) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        $payload = Cache::pull("term-ticket:$ticket");
+        if ($payload === null) {
+            return response()->json(['message' => 'Ticket expired or already used'], 410);
+        }
+
+        $connection = SshConnection::find($payload['connection_id']);
+        if ($connection === null) {
+            return response()->json(['message' => 'Connection not found'], 404);
+        }
+
+        return response()->json([
+            'host' => $connection->host,
+            'port' => $connection->port,
+            'login' => $connection->login,
+            'password' => $connection->password,
+        ]);
+    }
+}

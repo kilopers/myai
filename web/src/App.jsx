@@ -21,6 +21,8 @@ import ShareShotPage from './pages/ShareShotPage';
 import PublicBoardPage from './pages/PublicBoardPage';
 import PublicPasswordPage from './pages/PublicPasswordPage';
 import NotesPage from './pages/NotesPage';
+import ConnectionsPage from './pages/ConnectionsPage';
+import TerminalPage from './pages/TerminalPage';
 
 function Protected({ children, adminOnly = false, allowPasswordChange = false }) {
   const { user, loading } = useAuth();
@@ -93,6 +95,8 @@ export default function App() {
         <Route path="/storage" element={<StoragePage />} />
         <Route path="/passwords" element={<PasswordsPage />} />
         <Route path="/notes" element={<NotesPage />} />
+        <Route path="/connections" element={<ConnectionsPage />} />
+        <Route path="/connections/:id/terminal" element={<TerminalPage />} />
         <Route path="/boards" element={<BoardsPage />} />
         <Route path="/boards/:id" element={<BoardPage />} />
         <Route path="/settings" element={<SettingsPage />} />

@@ -100,6 +100,14 @@ class User extends Authenticatable
     }
 
     /**
+     * @return HasMany<SshConnection, $this>
+     */
+    public function sshConnections(): HasMany
+    {
+        return $this->hasMany(SshConnection::class);
+    }
+
+    /**
      * @return HasMany<Board, $this>
      */
     public function boards(): HasMany

@@ -1,0 +1,15 @@
+{
+  "name": "myai-terminal",
+  "version": "1.10.0",
+  "private": true,
+  "description": "WS<->SSH bridge for browser terminal (myai connections)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js"
+  },
+  "dependencies": {
+    "ssh2": "^1.16.0",
+    "ws": "^8.18.0"
+  }
+}

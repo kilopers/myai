@@ -6,6 +6,32 @@
 Актуальная версия — в файле `VERSION`.
 
 
+## 1.10.0
+
+- Новый раздел «Подключения» — справочник SSH-подключений и
+  браузерный терминал. Архитектура: таблица ssh_connections
+  (user_id, name, host, port, login, password encrypted cast — в API
+  не отдаётся, note), Laravel выдаёт одноразовый тикет (60 с, Cache)
+  через POST /api/ssh-connections/{id}/session, а новый Node.js
+  микросервис terminal/ (ws + ssh2) обменивает его на креды через
+  внутренний GET /api/internal/terminal-tickets/{ticket} (заголовок
+  X-Terminal-Token = TERMINAL_INTERNAL_TOKEN, тикет гасится
+  атомарным Cache::pull) и мостит WebSocket ↔ SSH-сессию. Пароль
+  никогда не покидает серверную часть — браузер видит только тикет.
+  Веб: страницы /connections (справочник на Reference) и
+  /connections/:id/terminal — xterm.js + FitAddon + ClipboardAddon
+  (копирование выделением, вставка Ctrl+Shift+V + кнопка «Вставить»
+  через clipboard API), resize через ResizeObserver, кнопка
+  «Переподключить» при разрыве. Инфра: сервис terminal в compose
+  (порт наружу не публикуется, доступ через web-nginx location
+  /term-ws с upgrade-заголовками), сборка образа
+  ghcr.io/kilopers/myai/terminal в deploy.yml. Известное допущение:
+  host key SSH пока accept-any (TOFU-проверка — план на v2).
+- composer audit: обновлены laravel/framework 13.42→13.46,
+  web-token/jwt-library 4.2.8→4.3.1, spomky-labs/pki-framework
+  1.6.3→1.6.4 и symfony/* до 8.2.0 (29 адвизори: CVE-2026-142610/
+  142611/142623-26/142634-44) — CI server job упал бы на audit.
+
 ## 1.9.31
 
 - Фикс сборки десктопа (borrow `st` в apps_save) и composer audit:

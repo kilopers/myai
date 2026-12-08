@@ -28,6 +28,7 @@ import StorageIcon from '@mui/icons-material/StorageOutlined';
 import KeyIcon from '@mui/icons-material/KeyOutlined';
 import ViewKanbanIcon from '@mui/icons-material/ViewKanbanOutlined';
 import StickyNoteIcon from '@mui/icons-material/StickyNote2Outlined';
+import TerminalIcon from '@mui/icons-material/TerminalOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import { Outlet, Link as RouterLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -172,6 +173,7 @@ export default function Layout() {
     { to: '/passwords', label: 'Пароли', icon: <KeyIcon />, section: 'passwords' },
     { to: '/notes', label: 'Заметки', icon: <StickyNoteIcon />, section: 'notes' },
     { to: '/boards', label: 'Доски', icon: <ViewKanbanIcon />, section: 'boards' },
+    { to: '/connections', label: 'Подключения', icon: <TerminalIcon /> },
     { to: '/trash', label: 'Корзина', icon: <DeleteIcon />, group: 'Система' },
     { to: '/releases', label: 'Релизы', icon: <SystemUpdateAltIcon /> },
     { to: '/storage', label: 'Хранилище', icon: <StorageIcon /> },

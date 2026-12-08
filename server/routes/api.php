@@ -25,6 +25,7 @@ use App\Http\Controllers\PublicShareController;
 use App\Http\Controllers\PushSubscriptionController;
 use App\Http\Controllers\ScreenshotController;
 use App\Http\Controllers\ShareLinkController;
+use App\Http\Controllers\SshConnectionController;
 use App\Http\Controllers\StorageController;
 use App\Http\Controllers\SyncController;
 use App\Http\Controllers\TorrentController;
@@ -104,6 +105,10 @@ Route::get('/desktop-version', [DesktopReleaseController::class, 'version'])->mi
 Route::get('/desktop-download/{platform}', [DesktopReleaseController::class, 'download'])->middleware('throttle:60,1');
 Route::post('/desktop-release/sync', [DesktopReleaseController::class, 'sync'])->middleware('throttle:10,1');
 
+// Внутренний обмен тикета терминала на SSH-креды (terminal-сервис,
+// docker-сеть). Доступ — заголовок X-Terminal-Token, тикет одноразовый.
+Route::get('/internal/terminal-tickets/{ticket}', [SshConnectionController::class, 'redeemTicket'])->middleware('throttle:60,1');
+
 // Authenticated
 Route::middleware('auth:sanctum')->group(function () {
     Route::post('/auth/logout', [AuthController::class, 'logout']);
@@ -124,6 +129,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('password-entries/{passwordEntry}/share-link', [PasswordEntryController::class, 'shareLink']);
     Route::delete('password-entries/{passwordEntry}/share-link', [PasswordEntryController::class, 'revokeShareLink']);
     Route::apiResource('password-generators', PasswordGeneratorController::class)->only(['index', 'store', 'update', 'destroy']);
+    // Справочник SSH-подключений + выдача одноразового тикета сессии
+    Route::apiResource('ssh-connections', SshConnectionController::class)->only(['index', 'store', 'update', 'destroy']);
+    Route::post('ssh-connections/{sshConnection}/session', [SshConnectionController::class, 'session']);
     Route::post('/password-generators/generate-batch', [PasswordGeneratorController::class, 'generateBatch']);
     Route::post('/password-generators/{passwordGenerator}/generate', [PasswordGeneratorController::class, 'generate']);
     Route::apiResource('boards', BoardController::class)->only(['index', 'store', 'update', 'destroy']);
