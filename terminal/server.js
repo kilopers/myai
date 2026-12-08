@@ -278,15 +278,17 @@ function guacParser(onInstruction) {
 /** Читабельная ошибка guacd по коду статуса. */
 function guacdErrorText(message, status) {
   const code = Number(status);
+  // Коды — GuacamoleStatus (0x2xx upstream, 0x3xx client)
   const table = {
-    512: 'Ошибка guacd (upstream)',
-    513: 'Хост недостижим или RDP не отвечает',
-    514: 'Соединение разорвано удалённым хостом',
-    515: 'Хост отклонил подключение (порт 3389 закрыт?)',
-    516: 'Таймаут подключения к хосту',
-    519: 'Ошибка аутентификации: неверный логин или пароль',
-    521: 'Сессия завершена удалённым хостом',
-    771: 'TLS-сертификат хоста не прошёл проверку',
+    512: 'Внутренняя ошибка guacd',
+    513: 'guacd перегружен — попробуйте позже',
+    514: 'Таймаут подключения к хосту',
+    515: 'Ошибка соединения с удалённым хостом',
+    519: 'Хост не найден (проверьте имя/DNS)',
+    520: 'Хост недоступен (порт 3389 закрыт?)',
+    521: 'Конфликт сессии',
+    769: 'Ошибка аутентификации: неверный логин или пароль',
+    771: 'Хост отклонил подключение — проверьте логин/пароль',
   };
   const known = table[code];
   const base = message && message !== 'undefined' ? String(message) : '';
@@ -359,8 +361,11 @@ function handleRdpConnection(ws, req) {
       const opcode = elements[0];
       if (opcode === 'args') {
         // Первый элемент — версия протокола, дальше — имена параметров.
-        // Отвечаем size/audio/video/image, затем connect со значениями
-        // строго в порядке имён из args.
+        // Отвечаем size/audio/video/image, затем connect: ПЕРВЫМ значением
+        // эхом идёт версия (так делает Java-клиент — guacd проверяет
+        // argc == num_args+1 и скипает argv[0], см. user-handshake.c),
+        // дальше — значения строго в порядке имён из args.
+        const version = elements[1] || 'VERSION_1_5_0';
         const names = elements.slice(2);
         const values = {
           hostname: creds.host,
@@ -379,7 +384,7 @@ function handleRdpConnection(ws, req) {
         guacSocket.write(guacEncode(['video']), 'utf8');
         guacSocket.write(guacEncode(['image', 'image/png', 'image/jpeg', 'image/webp']), 'utf8');
         guacSocket.write(
-          guacEncode(['connect', ...names.map((n) => values[n] ?? '')]),
+          guacEncode(['connect', version, ...names.map((n) => values[n] ?? '')]),
           'utf8',
         );
       } else if (opcode === 'ready') {
