@@ -94,11 +94,17 @@ export default function RdpDesktopPage() {
       guacClient = new Guacamole.Client(tunnel);
       clientRef.current = guacClient;
 
+      // Состояния guacamole-common-js: CONNECTING/OPEN/UNSTABLE/CLOSED
+      // (CONNECTED не существует — из-за этого в v1.11.x статус вечно
+      // висел «Подключение…»).
       tunnel.onstatechange = (st) => {
         if (disposed) return;
-        if (st === Guacamole.Tunnel.State.CONNECTED) {
+        if (st === Guacamole.Tunnel.State.OPEN) {
           setStatus('open');
           setStatusText('Подключено');
+        } else if (st === Guacamole.Tunnel.State.UNSTABLE) {
+          setStatus('connecting');
+          setStatusText('Соединение нестабильно…');
         } else if (st === Guacamole.Tunnel.State.CLOSED) {
           setStatus((cur) => (cur === 'error' ? cur : 'closed'));
           setStatusText((cur) => (cur.startsWith('Ошибка') ? cur : 'Соединение закрыто'));
@@ -108,7 +114,9 @@ export default function RdpDesktopPage() {
       tunnel.onerror = (err) => {
         if (disposed) return;
         setStatus('error');
-        setStatusText(`Ошибка туннеля: ${err || 'соединение прервано'}`);
+        // err — Guacamole.Status: у него есть человекочитаемое message
+        const msg = err?.message || 'соединение прервано';
+        setStatusText(`Ошибка туннеля: ${msg}`);
       };
 
       guacClient.onerror = (err) => {

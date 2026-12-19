@@ -319,11 +319,13 @@ function handleRdpConnection(ws, req) {
   let closed = false;
   let piping = false;
   let guacSocket = null;
+  let heartbeat = null;
   let pendingClient = []; // инструкции браузера до готовности трубы
 
   const closeAll = () => {
     if (closed) return;
     closed = true;
+    if (heartbeat) clearInterval(heartbeat);
     try { if (guacSocket) guacSocket.destroy(); } catch {}
     try { ws.close(); } catch {}
   };
@@ -331,10 +333,30 @@ function handleRdpConnection(ws, req) {
   ws.on('close', closeAll);
   ws.on('error', closeAll);
 
+  // Входящий поток браузера разбираем на инструкции даже в pipe-режиме:
+  // внутренние инструкции туннеля (opcode '') — ping-проверка стабильности
+  // guacamole-common-js — обрабатываем САМИ эхо-ответом, в guacd они не
+  // уходят (так делает штатный Java-прокси: без ответа браузер через
+  // ~15 с убивает туннель по receiveTimeout — картинка замирала, v1.11.2).
+  // Остальное пересылаем в guacd без изменений — это его heartbeat против
+  // watchdog «User is not responding».
+  const clientParser = guacParser((elements) => {
+    const opcode = elements[0];
+    if (opcode === '') {
+      if (elements[1] === 'ping' && elements.length >= 3 && ws.readyState === ws.OPEN) {
+        ws.send(guacEncode(['', 'ping', elements[2]]));
+      }
+      return; // прочее внутреннее — молча проглатываем
+    }
+    if (guacSocket && !guacSocket.destroyed) {
+      guacSocket.write(guacEncode(elements), 'utf8');
+    }
+  });
+
   ws.on('message', (raw) => {
     const text = raw.toString();
     if (piping && guacSocket) {
-      guacSocket.write(text, 'utf8');
+      clientParser.push(text);
     } else if (pendingClient.join('').length < 512 * 1024) {
       pendingClient.push(text);
     }
@@ -393,13 +415,30 @@ function handleRdpConnection(ws, req) {
         // Всё, что пришло после ready (первые инструкции экрана) —
         // хвост буфера: отдаём в ws первым, затем переходим в трубу.
         const tail = parser.remainder();
+        // Первой инструкцией шлём UUID туннеля (внутренний opcode '') —
+        // guacamole-common-js переводит туннель в OPEN по первой инструкции
+        // и привязывает uuid (так делает штатный Java-прокси).
+        if (elements[1]) ws.send(guacEncode(['', elements[1]]));
         // ready-инструкцию браузер ждёт тоже — она часть протокола клиента
         ws.send(guacEncode(elements));
         if (tail) ws.send(tail);
         piping = true;
-        for (const chunk of pendingClient) guacSocket.write(chunk, 'utf8');
+        // Буфер клиентских сообщений времени handshake — через тот же
+        // парсер: перехват внутренних ping, остальное в guacd
+        for (const chunk of pendingClient) clientParser.push(chunk);
         pendingClient = [];
         wirePipe();
+
+        // Heartbeat: guacd флашит скопленный вывод (буфер до 8КБ) только
+        // по входящей инструкции клиента — в простое (мышь не двигается,
+        // экран статичен) без него кадры доезжают с задержкой вплоть до
+        // заполнения буфера, а обе стороны видят «мёртвое» соединение.
+        // sync-тик каждые 2.5 с прокачивает flush и одновременно служит
+        // heartbeat для watchdog guacd «User is not responding».
+        heartbeat = setInterval(() => {
+          if (closed || !guacSocket || guacSocket.destroyed) return;
+          guacSocket.write(guacEncode(['sync', Date.now()]), 'utf8');
+        }, 2500);
       } else if (opcode === 'error') {
         clearTimeout(handshakeTimer);
         fatal(guacdErrorText(elements[1], elements[2]));
