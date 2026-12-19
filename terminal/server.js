@@ -264,7 +264,9 @@ function guacParser(onInstruction) {
         }
         if (!complete) return;
         buffer = buffer.slice(i);
-        if (elements.length > 0) onInstruction(elements);
+        // true из обработчика = «дальше не разбирать»: хвост (даже с полными
+        // инструкциями) заберёт remainder — используется при переходе в трубу
+        if (elements.length > 0 && onInstruction(elements)) return;
       }
     },
     remainder() {
@@ -439,6 +441,7 @@ function handleRdpConnection(ws, req) {
         for (const chunk of pendingClient) clientParser.push(chunk);
         pendingClient = [];
         wirePipe();
+        return true; // стоп разбору: остаток чанка — уже данные трубы
       } else if (opcode === 'error') {
         clearTimeout(handshakeTimer);
         fatal(guacdErrorText(elements[1], elements[2]));
