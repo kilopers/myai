@@ -6,6 +6,22 @@
 Актуальная версия — в файле `VERSION`.
 
 
+## 1.11.3
+
+- Доработка фикса зависания RDP: heartbeat sync-тик из v1.11.2
+  оказался вреден — sync с произвольным timestamp это протокольная
+  ошибка (timestamp в будущем относительно last_sent_timestamp —
+  guacd рвёт соединение «User connection aborted» через ~7 с,
+  воспроизведено на стенде и по исходникам guacd user-handlers.c).
+  Вместо него — клиентский nop каждые 5 с: обработчика нет,
+  игнорируется, но трафик сбрасывает 15-секундный watchdog guacd
+  «User is not responding». Серверный nop keep-alive использовать
+  нельзя — broadcast socket его не поддерживает (тот же abort).
+  Флаш кадров heartbeat не требует: guacd флашит socket после каждого
+  фрейма сам (rdp.c). Composer audit: обновлены guzzlehttp/guzzle
+  (high), laravel/mcp, laravel/pint, laravel/reverb, symfony/* —
+  34 свежих advisory от 17-18.12, CI зелёный.
+
 ## 1.11.2
 
 - Фикс зависания RDP-сеанса: картинка замирала через ~15 секунд

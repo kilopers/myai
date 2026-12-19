@@ -319,13 +319,13 @@ function handleRdpConnection(ws, req) {
   let closed = false;
   let piping = false;
   let guacSocket = null;
-  let heartbeat = null;
+  let keepAlive = null;
   let pendingClient = []; // инструкции браузера до готовности трубы
 
   const closeAll = () => {
     if (closed) return;
     closed = true;
-    if (heartbeat) clearInterval(heartbeat);
+    if (keepAlive) clearInterval(keepAlive);
     try { if (guacSocket) guacSocket.destroy(); } catch {}
     try { ws.close(); } catch {}
   };
@@ -338,8 +338,7 @@ function handleRdpConnection(ws, req) {
   // guacamole-common-js — обрабатываем САМИ эхо-ответом, в guacd они не
   // уходят (так делает штатный Java-прокси: без ответа браузер через
   // ~15 с убивает туннель по receiveTimeout — картинка замирала, v1.11.2).
-  // Остальное пересылаем в guacd без изменений — это его heartbeat против
-  // watchdog «User is not responding».
+  // Остальное пересылаем в guacd без изменений.
   const clientParser = guacParser((elements) => {
     const opcode = elements[0];
     if (opcode === '') {
@@ -352,6 +351,18 @@ function handleRdpConnection(ws, req) {
       guacSocket.write(guacEncode(elements), 'utf8');
     }
   });
+
+  // Keep-alive heartbeat для watchdog guacd «User is not responding»
+  // (15 с без ЛЮБОГО клиентского трафика — user-handshake.c). nop —
+  // единственная безопасная инструкция: обработчика нет, игнорируется, но
+  // трафик сбрасывает таймаут. sync нельзя — timestamp в будущем это
+  // протокольная ошибка (abort соединения, проверено стендом v1.11.2);
+  // серверный nop keep-alive для broadcast socket тоже не поддержан
+  // (тот же abort). 5 с — с тройным запасом против 15-секундного watchdog.
+  keepAlive = setInterval(() => {
+    if (closed || !piping || !guacSocket || guacSocket.destroyed) return;
+    guacSocket.write(guacEncode(['nop']), 'utf8');
+  }, 5000);
 
   ws.on('message', (raw) => {
     const text = raw.toString();
@@ -428,17 +439,6 @@ function handleRdpConnection(ws, req) {
         for (const chunk of pendingClient) clientParser.push(chunk);
         pendingClient = [];
         wirePipe();
-
-        // Heartbeat: guacd флашит скопленный вывод (буфер до 8КБ) только
-        // по входящей инструкции клиента — в простое (мышь не двигается,
-        // экран статичен) без него кадры доезжают с задержкой вплоть до
-        // заполнения буфера, а обе стороны видят «мёртвое» соединение.
-        // sync-тик каждые 2.5 с прокачивает flush и одновременно служит
-        // heartbeat для watchdog guacd «User is not responding».
-        heartbeat = setInterval(() => {
-          if (closed || !guacSocket || guacSocket.destroyed) return;
-          guacSocket.write(guacEncode(['sync', Date.now()]), 'utf8');
-        }, 2500);
       } else if (opcode === 'error') {
         clearTimeout(handshakeTimer);
         fatal(guacdErrorText(elements[1], elements[2]));
