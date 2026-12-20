@@ -142,7 +142,11 @@ export default function ConnectionsPage() {
       </Tabs>
       <Card>
         <CardContent>
-          <ConnectionList kind={tab} pwOptions={pwOptions ?? []} onError={setMessage} />
+          {/* key=tab: при смене вкладки Reference НЕ перезагружается сам
+              (его эффект следит за page/refreshKey/extraParams, а не за
+              идентичностью fetch-колбэка) — перемонтируем список, чтобы
+              таблица сразу показывала записи нужного типа (v1.11.8). */}
+          <ConnectionList key={tab} kind={tab} pwOptions={pwOptions ?? []} onError={setMessage} />
         </CardContent>
       </Card>
       <Snackbar
