@@ -354,6 +354,18 @@ function handleRdpConnection(ws, req) {
     }
   });
 
+  // Исходящий поток guacd → браузер. КРИТИЧНО: WebSocketTunnel
+  // guacamole-common-js НЕ потоковый на уровне сообщений — каждое
+  // ws-сообщение разбирается как набор строго ЦЕЛЫХ инструкций без
+  // буферизации хвоста; обрезанная инструкция убивает туннель ошибкой
+  // «Incomplete instruction» (v1.11.5: реальный Windows-десктоп шлёт
+  // blob-кадры по сотни КБ, TCP режет их посередине инструкции — сырые
+  // чанки пересылать нельзя). Разбираем поток парсером и отправляем
+  // каждую инструкцию отдельным ws-сообщением — как штатный Java-прокси.
+  const outboundParser = guacParser((elements) => {
+    if (ws.readyState === ws.OPEN) ws.send(guacEncode(elements));
+  });
+
   // Keep-alive heartbeat для watchdog guacd «User is not responding»
   // (15 с без ЛЮБОГО клиентского трафика — user-handshake.c). nop —
   // единственная безопасная инструкция: обработчика нет, игнорируется, но
@@ -426,7 +438,8 @@ function handleRdpConnection(ws, req) {
         clearTimeout(handshakeTimer);
         handshakeDone = true;
         // Всё, что пришло после ready (первые инструкции экрана) —
-        // хвост буфера: отдаём в ws первым, затем переходим в трубу.
+        // хвост буфера: НЕ сырым сообщением в ws (может резать инструкцию —
+        // «Incomplete instruction»), а через тот же парсер границ.
         const tail = parser.remainder();
         // Первой инструкцией шлём UUID туннеля (внутренний opcode '') —
         // guacamole-common-js переводит туннель в OPEN по первой инструкции
@@ -434,7 +447,7 @@ function handleRdpConnection(ws, req) {
         if (elements[1]) ws.send(guacEncode(['', elements[1]]));
         // ready-инструкцию браузер ждёт тоже — она часть протокола клиента
         ws.send(guacEncode(elements));
-        if (tail) ws.send(tail);
+        if (tail) outboundParser.push(tail);
         piping = true;
         // Буфер клиентских сообщений времени handshake — через тот же
         // парсер: перехват внутренних ping, остальное в guacd
@@ -456,9 +469,7 @@ function handleRdpConnection(ws, req) {
 
     function wirePipe() {
       guacSocket.removeAllListeners('data');
-      guacSocket.on('data', (chunk) => {
-        if (ws.readyState === ws.OPEN) ws.send(chunk);
-      });
+      guacSocket.on('data', (chunk) => outboundParser.push(chunk));
     }
 
     guacSocket.on('data', (chunk) => {
