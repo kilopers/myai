@@ -155,20 +155,32 @@ export default function RdpDesktopPage() {
 
       const display = guacClient.getDisplay();
       const el = display.getElement();
+      // Тач-жесты не должны угоняться браузером в скролл/зум страницы
+      // (иначе на телефоне палец не двигает курсор, а скроллит вебку)
+      el.style.touchAction = 'none';
+      el.style.userSelect = 'none';
       box.appendChild(el);
 
-      // Мышь
-      mouse = new Guacamole.Mouse(el);
-      mouse.onmousedown = mouse.onmouseup = mouse.onmousemove = (state) => {
-        guacClient.sendMouseState(state);
-      };
+      // ВАЖНО (v1.11.7): applyDisplayScale=true — координаты от DOM-событий
+      // в МАСШТАБИРОВАННЫХ css-пикселях канваса (display.scale()), а RDP ждёт
+      // координат удалённого дисплея. Без второго аргумента курсор/клики
+      // уезжали: позиция делилась масштабом только на стороне сервера.
+      const sendMouse = (state) => { guacClient.sendMouseState(state, true); };
 
-      // Тач (мобильные)
-      if (Guacamole.Touchscreen) {
-        touch = new Guacamole.Touchscreen(el);
-        touch.onmousedown = touch.onmouseup = touch.onmousemove = (state) => {
-          guacClient.sendMouseState(state);
-        };
+      // Мышь (десктоп): движение/ЛКМ/ПКМ/колесо — нативные события мыши.
+      // Двойной клик (мышью и двойным тапом на телефоне) система Windows
+      // собирает сама по таймингу двух быстрых кликов.
+      mouse = new Guacamole.Mouse(el);
+      mouse.onmousedown = mouse.onmouseup = mouse.onmousemove = sendMouse;
+
+      // Тач (мобильные): палец ведёт курсор, тап = клик, long-press = ПКМ.
+      // В guacamole-common-js 1.5.0 класс называется Guacamole.Mouse.Touchscreen
+      // (Guacamole.Touchscreen НЕТ — прежняя проверка молча отключала тач
+      // на телефонах, курсор «не ездил» от пальца).
+      const TouchscreenCtor = Guacamole.Mouse.Touchscreen || Guacamole.Touchscreen;
+      if (TouchscreenCtor) {
+        touch = new TouchscreenCtor(el);
+        touch.onmousedown = touch.onmouseup = touch.onmousemove = sendMouse;
       }
 
       // Клавиатура — на документе, чтобы не терять фокус
