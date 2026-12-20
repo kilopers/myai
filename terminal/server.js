@@ -31,6 +31,38 @@ const TOKEN = process.env.TERMINAL_INTERNAL_TOKEN || '';
 const GUACD_HOST = process.env.GUACD_HOST || 'guacd';
 const GUACD_PORT = Number(process.env.GUACD_PORT || 4822);
 
+/** Короткий лог с меткой времени — диагностика жизненного цикла сессий. */
+function log(...args) {
+  console.log(new Date().toISOString(), ...args);
+}
+
+/**
+ * Детекция полуоткрытых (зомби) ws-соединений протокольными ping-фреймами
+ * (v1.11.6): мобильные сети рвут TCP молча — ни close, ни error не
+ * приходят, а мост держит дорогую upstream-сессию (guacd/ssh) и шлёт
+ * кадры в никуда. Браузеры отвечают pong на ws-ping автоматически (RFC
+ * 6455) — живое соединение доказывает себя без поддержки со стороны
+ * клиентского кода. Нет pong за ~3 интервала — terminate: closeAll по
+ * событию освобождает upstream.
+ */
+function attachZombieWatchdog(ws, label) {
+  let alive = true;
+  ws.on('pong', () => { alive = true; });
+  const timer = setInterval(() => {
+    if (!alive) {
+      log(`${label}: нет pong — зомби, разрываю`);
+      try { ws.terminate(); } catch {}
+      clearInterval(timer);
+      return;
+    }
+    alive = false;
+    try { ws.ping(); } catch { /* сокет уже мёртв */ }
+  }, 10000);
+  ws.on('close', () => clearInterval(timer));
+  ws.on('error', () => clearInterval(timer));
+  return timer;
+}
+
 if (!TOKEN) {
   console.error('TERMINAL_INTERNAL_TOKEN не задан — мост не сможет обменять тикет, выходим.');
   process.exit(1);
@@ -324,6 +356,11 @@ function handleRdpConnection(ws, req) {
   let keepAlive = null;
   let pendingClient = []; // инструкции браузера до готовности трубы
 
+  const tag = `rdp …${ticket.slice(-4)}`;
+  const startedAt = Date.now();
+  const stats = { fromGuacd: 0, instrToWs: 0, ready: false };
+  log(`${tag}: подключение ${width}x${height}@${dpi}`);
+
   const closeAll = () => {
     if (closed) return;
     closed = true;
@@ -332,8 +369,19 @@ function handleRdpConnection(ws, req) {
     try { ws.close(); } catch {}
   };
 
-  ws.on('close', closeAll);
+  ws.on('close', () => {
+    log(
+      `${tag}: закрыто через ${Math.round((Date.now() - startedAt) / 1000)}с`
+      + ` (ready=${stats.ready ? 'да' : 'нет'}, инструкций в ws=${stats.instrToWs},`
+      + ` байт от guacd=${stats.fromGuacd})`,
+    );
+    closeAll();
+  });
   ws.on('error', closeAll);
+
+  // Полуоткрытые мобильные соединения: протокольный ping/pong — иначе
+  // зомби держат guacd-сессию часами, а браузер ждёт вечно (v1.11.6)
+  attachZombieWatchdog(ws, tag);
 
   // Входящий поток браузера разбираем на инструкции даже в pipe-режиме:
   // внутренние инструкции туннеля (opcode '') — ping-проверка стабильности
@@ -363,7 +411,10 @@ function handleRdpConnection(ws, req) {
   // чанки пересылать нельзя). Разбираем поток парсером и отправляем
   // каждую инструкцию отдельным ws-сообщением — как штатный Java-прокси.
   const outboundParser = guacParser((elements) => {
-    if (ws.readyState === ws.OPEN) ws.send(guacEncode(elements));
+    if (ws.readyState === ws.OPEN) {
+      stats.instrToWs++;
+      ws.send(guacEncode(elements));
+    }
   });
 
   // Keep-alive heartbeat для watchdog guacd «User is not responding»
@@ -437,6 +488,8 @@ function handleRdpConnection(ws, req) {
       } else if (opcode === 'ready') {
         clearTimeout(handshakeTimer);
         handshakeDone = true;
+        stats.ready = true;
+        log(`${tag}: handshake с guacd за ${Date.now() - startedAt} мс`);
         // Всё, что пришло после ready (первые инструкции экрана) —
         // хвост буфера: НЕ сырым сообщением в ws (может резать инструкцию —
         // «Incomplete instruction»), а через тот же парсер границ.
@@ -469,10 +522,11 @@ function handleRdpConnection(ws, req) {
 
     function wirePipe() {
       guacSocket.removeAllListeners('data');
-      guacSocket.on('data', (chunk) => outboundParser.push(chunk));
+      guacSocket.on('data', (chunk) => { stats.fromGuacd += chunk.length; outboundParser.push(chunk); });
     }
 
     guacSocket.on('data', (chunk) => {
+      stats.fromGuacd += chunk.length;
       if (!piping) parser.push(chunk);
     });
     guacSocket.on('error', (err) => {

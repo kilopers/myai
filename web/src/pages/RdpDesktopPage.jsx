@@ -69,6 +69,7 @@ export default function RdpDesktopPage() {
     let keyboard = null;
     let mouse = null;
     let touch = null;
+    let errorShown = false; // текст ошибки не затирать при закрытии туннеля
 
     const start = async () => {
       let ticket;
@@ -84,13 +85,18 @@ export default function RdpDesktopPage() {
       if (disposed) return;
 
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const width = box.clientWidth || 1920;
-      const height = box.clientHeight || 1080;
+      // Чётные размеры — часть RDP-серверов капризна к нечётным (v1.11.6)
+      const width = Math.max(2, Math.floor((box.clientWidth || 1920) / 2) * 2);
+      const height = Math.max(2, Math.floor((box.clientHeight || 1080) / 2) * 2);
       const dpi = Math.round((window.devicePixelRatio || 1) * 96);
-      const wsUrl = `${proto}://${window.location.host}/rdp-ws?ticket=${ticket}`
-        + `&width=${width}&height=${height}&dpi=${dpi}`;
+      // Query передаём параметром connect() — каноничное использование
+      // WebSocketTunnel: сам он склеивает url + "?" + data. Раньше query
+      // был в url, а connect() без аргументов добавлял «?undefined»,
+      // отравляя значение dpi (v1.11.6)
+      const wsBase = `${proto}://${window.location.host}/rdp-ws`;
+      const wsQuery = `ticket=${ticket}&width=${width}&height=${height}&dpi=${dpi}`;
 
-      const tunnel = new Guacamole.WebSocketTunnel(wsUrl);
+      const tunnel = new Guacamole.WebSocketTunnel(wsBase);
       guacClient = new Guacamole.Client(tunnel);
       clientRef.current = guacClient;
 
@@ -106,13 +112,16 @@ export default function RdpDesktopPage() {
           setStatus('connecting');
           setStatusText('Соединение нестабильно…');
         } else if (st === Guacamole.Tunnel.State.CLOSED) {
-          setStatus((cur) => (cur === 'error' ? cur : 'closed'));
-          setStatusText((cur) => (cur.startsWith('Ошибка') ? cur : 'Соединение закрыто'));
+          if (!errorShown) {
+            setStatus('closed');
+            setStatusText('Соединение закрыто');
+          }
         }
       };
 
       tunnel.onerror = (err) => {
         if (disposed) return;
+        errorShown = true;
         setStatus('error');
         // err — Guacamole.Status: у него есть человекочитаемое message
         const msg = err?.message || 'соединение прервано';
@@ -121,6 +130,7 @@ export default function RdpDesktopPage() {
 
       guacClient.onerror = (err) => {
         if (disposed) return;
+        errorShown = true;
         setStatus('error');
         // В error-инструкции моста лежит читабельное сообщение
         const msg = err?.message || Guacamole.Status?.Code?.[err?.code] || `код ${err?.code}`;
@@ -166,7 +176,41 @@ export default function RdpDesktopPage() {
       keyboard.onkeydown = (keysym) => { guacClient.sendKeyEvent(1, keysym); };
       keyboard.onkeyup = (keysym) => { guacClient.sendKeyEvent(0, keysym); };
 
-      guacClient.connect();
+      guacClient.connect(wsQuery);
+
+      // Страховка от «вечного Подключения…» (v1.11.6): если за 25 с
+      // туннель не открылся — показываем ошибку и даём переподключиться,
+      // а не оставляем пользователя перед пустым экраном на минуты
+      const connectWatchdog = setTimeout(() => {
+        if (!disposed && tunnel.state !== Guacamole.Tunnel.State.OPEN) {
+          errorShown = true;
+          setStatus('error');
+          setStatusText('Сервер не отвечает — попробуйте переподключить');
+          try { guacClient.disconnect(); } catch { /* уже мёртв */ }
+        }
+      }, 25000);
+      const origOnState = tunnel.onstatechange;
+      tunnel.onstatechange = (st) => {
+        if (st === Guacamole.Tunnel.State.OPEN || st === Guacamole.Tunnel.State.CLOSED) {
+          clearTimeout(connectWatchdog);
+        }
+        if (origOnState) origOnState(st);
+      };
+
+      // Масштаб дисплея под контейнер. ВАЖНО (v1.11.6): пересчитывать
+      // надо и при изменении размеров ДИСПЛЕЯ — до прихода первых кадров
+      // они нулевые, и посчитанный тогда масштаб (сотни раз) залипал
+      // навсегда: контент рендерился, но был увеличен до невидимости —
+      // «пустой» экран при живом соединении.
+      const fitScale = () => {
+        try {
+          const dw = display.getWidth();
+          const dh = display.getHeight();
+          if (!dw || !dh || !box.clientWidth) return; // размеры ещё неизвестны
+          display.scale(Math.min(box.clientWidth / dw, box.clientHeight / dh));
+        } catch { /* дисплей ещё не инициализирован */ }
+      };
+      display.onresize = fitScale;
 
       // Ресайз контейнера → RDP Display Update (guacd 1.5 умеет;
       // старый хост просто проигнорирует)
@@ -175,10 +219,7 @@ export default function RdpDesktopPage() {
           if (guacClient && box.clientWidth > 0) {
             guacClient.sendSize(box.clientWidth, box.clientHeight);
           }
-          display.scale(Math.min(
-            box.clientWidth / (display.getWidth() || 1),
-            box.clientHeight / (display.getHeight() || 1),
-          ));
+          fitScale();
         } catch { /* дисплей ещё не инициализирован */ }
       });
       ro.observe(box);
