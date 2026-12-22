@@ -6,6 +6,13 @@
 Актуальная версия — в файле `VERSION`.
 
 
+## 1.11.11
+
+- Security-fix зависимости: league/commonmark 2.10.15 → 2.11.1
+  (GHSA-3jp3-hwvj-8g9p — исчерпание памяти через Markdown-вложения,
+  medium; транзитивная через laravel/framework). Падал composer audit
+  в CI. Тесты 162/162 зелёные.
+
 ## 1.11.10
 
 - Фикс стилей fullscreen (доработка 1.11.9 до первого выката): фон
