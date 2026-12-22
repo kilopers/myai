@@ -563,7 +563,11 @@ function guacdUserHandshake({ selectArg, values, width, height, dpi, onReady, on
       const version = elements[1] || 'VERSION_1_5_0';
       const names = elements.slice(2);
       sock.write(guacEncode(['size', width, height, dpi]), 'utf8');
-      sock.write(guacEncode(['audio']), 'utf8');
+      // Форматы воспроизведения: ядра типов БЕЗ параметров — guacd
+      // сравнивает их strcmp с «audio/L16»/«audio/L8» (audio.c), а в самих
+      // потоках потом указывает rate/channels. Пустой список = «звука нет»,
+      // RDPSND-канал воспроизведения даже не поднимается (v1.13.0).
+      sock.write(guacEncode(['audio', 'audio/L16', 'audio/L8']), 'utf8');
       sock.write(guacEncode(['video']), 'utf8');
       sock.write(guacEncode(['image', 'image/png', 'image/jpeg', 'image/webp']), 'utf8');
       sock.write(
@@ -622,6 +626,15 @@ function createRdpSession(key, creds, geometry, onReady) {
     createdAt: Date.now(),
     stats: { holderBytes: 0 },
     values: null, // параметры connect — переиспользуются при join (argc важен guacd)
+    // Ретрансляция микрофонных входных потоков через holder (v1.13.0):
+    // audio_handler в guacd есть ТОЛЬКО у владельца соединения (user.c),
+    // а владелец у нас — holder-заглушка, браузеры — join-юзеры, чьи
+    // audio-потоки guacd отклонил бы. Поэтому мост перехватывает у
+    // браузера открытие audio-потока, открывает его на holder-сокете
+    // под своим индексом и переписывает индексы blob/end/ack в обе
+    // стороны. Карта: holderIndex → {ws, clientIndex}; занятые индексы
+    // — ключи этой карты (диапазон 0..255, guacd допускает 0..511).
+    micByHolder: new Map(),
   };
   rdpSessions.set(key, session);
   log(`rdp ${key}: новая сессия (таймаут ${timeout} мин)`);
@@ -634,6 +647,12 @@ function createRdpSession(key, creds, geometry, onReady) {
     domain: creds.domain || '',
     security: 'any', // guacd сам подберёт NLA/TLS/RDP
     'ignore-cert': 'true',
+    // Микрофон клиента → канал AUDIO_INPUT RDP (v1.13.0). ВАЖНО: в guacd
+    // 1.5.5 включение входного звука ЛОМАЕТ подключение целиком
+    // (GUACAMOLE-1940) — поэтому compose использует guacd 1.6.0, где
+    // регрессия исправлена. На Windows-хосте должна быть разрешена
+    // переадресация записи звука (политика Remote audio recording).
+    'enable-audio-input': 'true',
     width: String(geometry.width),
     height: String(geometry.height),
     dpi: String(geometry.dpi),
@@ -672,6 +691,13 @@ function createRdpSession(key, creds, geometry, onReady) {
           sock.write(guacEncode(['sync', elements[1]]), 'utf8');
         } else if (opcode === 'blob' && !sock.destroyed) {
           sock.write(guacEncode(['ack', elements[1], 'OK', 0]), 'utf8');
+        } else if (opcode === 'ack') {
+          // ack на blob/открытие ретранслируемого микрофонного потока —
+          // возвращаем владеющему браузеру с его исходным индексом
+          const relay = session.micByHolder.get(Number(elements[1]));
+          if (relay && relay.ws.readyState === relay.ws.OPEN) {
+            relay.ws.send(guacEncode(['ack', String(relay.clientIndex), elements[2] ?? '', elements[3] ?? 0]));
+          }
         }
       });
       sock.removeAllListeners('data');
@@ -724,6 +750,19 @@ function attachRdpClient(session, ws, geometry, ticketTail) {
   const detach = (why) => {
     if (!session.clients.has(ws)) return;
     session.clients.delete(ws);
+    // Незакрытые ретранслируемые микрофонные потоки этого браузера —
+    // завершить на holder и освободить индексы
+    if (st.micStreams) {
+      for (const [, holderIndex] of st.micStreams) {
+        try {
+          if (session.holderSock && !session.holderSock.destroyed) {
+            session.holderSock.write(guacEncode(['end', String(holderIndex)]), 'utf8');
+          }
+        } catch { /* holder уже мёртв */ }
+        session.micByHolder.delete(holderIndex);
+      }
+      st.micStreams.clear();
+    }
     try { if (st.sock) st.sock.destroy(); } catch {}
     try { ws.close(); } catch {}
     log(
@@ -762,6 +801,49 @@ function attachRdpClient(session, ws, geometry, ticketTail) {
     if (opcode === '') {
       if (elements[1] === 'ping' && elements.length >= 3 && ws.readyState === ws.OPEN) {
         ws.send(guacEncode(['', 'ping', elements[2]]));
+      }
+      return;
+    }
+    // Микрофонный входной поток: открытие перехватываем и пересоздаём
+    // на holder-сокете (там есть audio_handler — он только у владельца
+    // соединения). Остальные входные потоки (clipboard, file) идут в
+    // join-сокет как раньше — они per-user и владения не требуют.
+    if (opcode === 'audio') {
+      const clientIndex = Number(elements[1]);
+      const holderUp = session.holderSock && !session.holderSock.destroyed;
+      if (Number.isInteger(clientIndex) && holderUp) {
+        let holderIndex = null;
+        for (let i = 0; i < 256; i++) {
+          if (!session.micByHolder.has(i)) { holderIndex = i; break; }
+        }
+        if (holderIndex === null) {
+          // 256 одновременных микрофонных потоков — за гранью реальности,
+          // но честно отказываем, чтобы рекордер не ждал ack вечно
+          if (ws.readyState === ws.OPEN) {
+            ws.send(guacEncode(['ack', String(clientIndex), 'No free relay streams', 512]));
+          }
+        } else {
+          if (!st.micStreams) st.micStreams = new Map();
+          st.micStreams.set(clientIndex, holderIndex);
+          session.micByHolder.set(holderIndex, { ws, clientIndex });
+          session.holderSock.write(guacEncode(['audio', String(holderIndex), elements[2] ?? '']), 'utf8');
+        }
+        return;
+      }
+      // holder мёртв/не готов — поток уйдёт в join-сокет, guacd отклонит
+      // его сам штатным ack, рекордер на фронте выключится
+    }
+    if ((opcode === 'blob' || opcode === 'end') && st.micStreams?.has(Number(elements[1]))) {
+      const clientIndex = Number(elements[1]);
+      const holderIndex = st.micStreams.get(clientIndex);
+      if (session.holderSock && !session.holderSock.destroyed) {
+        const rewritten = [...elements];
+        rewritten[1] = String(holderIndex);
+        session.holderSock.write(guacEncode(rewritten), 'utf8');
+      }
+      if (opcode === 'end') {
+        st.micStreams.delete(clientIndex);
+        session.micByHolder.delete(holderIndex);
       }
       return;
     }

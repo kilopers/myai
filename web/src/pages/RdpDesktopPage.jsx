@@ -16,6 +16,8 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import ContentPasteIcon from '@mui/icons-material/ContentPaste';
 import FullscreenIcon from '@mui/icons-material/Fullscreen';
 import FullscreenExitIcon from '@mui/icons-material/FullscreenExit';
+import MicIcon from '@mui/icons-material/Mic';
+import MicOffIcon from '@mui/icons-material/MicOff';
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom';
 import Guacamole from 'guacamole-common-js';
 import client from '../api/client';
@@ -40,6 +42,32 @@ export default function RdpDesktopPage() {
   // занимает весь экран; пересчёт масштаба/разрешения — через
   // ResizeObserver ниже, он срабатывает и на вход/выход из fullscreen
   const { supported: fsSupported, isFullscreen, toggle: toggleFullscreen } = useFullscreen(rootRef);
+  // Микрофон → удалённый хост (v1.13.0): канал AUDIO_INPUT RDP.
+  // micWanted — пожелание пользователя (кнопка), micError — захват/поток
+  // сломался (нет разрешения, guacd не поддерживает) — кнопка гаснет.
+  const [micWanted, setMicWanted] = useState(true);
+  const micWantedRef = useRef(true);
+  const micCtlRef = useRef(null); // {start, stop} текущего подключения
+  const [micError, setMicError] = useState(false);
+  const [micActive, setMicActive] = useState(false);
+
+  // Автозапуск звука: браузеры держат AudioContext suspended до первого
+  // жеста пользователя — возобновляем на первый клик/клавишу (и повторно,
+  // контекст может снова уснуть). Воспроизведение звука хоста само
+  // подхватывается клиентом: guacamole-common-js создаёт AudioPlayer
+  // для входящих audio-потоков автоматически.
+  useEffect(() => {
+    const unlock = () => {
+      try { Guacamole.AudioContextFactory.getAudioContext()?.resume(); } catch { /* нет WebAudio */ }
+    };
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
   const [info, setInfo] = useState(null);
   const [status, setStatus] = useState('connecting'); // connecting|open|closed|error
   const [statusText, setStatusText] = useState('Подключение…');
@@ -71,6 +99,8 @@ export default function RdpDesktopPage() {
 
     setStatus('connecting');
     setStatusText('Подключение…');
+    setMicError(false);
+    setMicActive(false);
     box.innerHTML = '';
 
     let disposed = false;
@@ -117,6 +147,7 @@ export default function RdpDesktopPage() {
         if (st === Guacamole.Tunnel.State.OPEN) {
           setStatus('open');
           setStatusText('Подключено');
+          if (micWantedRef.current) startMic();
         } else if (st === Guacamole.Tunnel.State.UNSTABLE) {
           setStatus('connecting');
           setStatusText('Соединение нестабильно…');
@@ -197,6 +228,52 @@ export default function RdpDesktopPage() {
       keyboard.onkeydown = (keysym) => { guacClient.sendKeyEvent(1, keysym); };
       keyboard.onkeyup = (keysym) => { guacClient.sendKeyEvent(0, keysym); };
 
+      // Микрофон: поток в guacd по образцу официального веб-клиента —
+      // createAudioStream + AudioRecorder; если удалённая сторона закрывает
+      // поток (Windows открывает микрофон-устройство только когда его
+      // слушает программа), поток пересоздаётся автоматически. Формат —
+      // как у эталонного клиента: 44100 Гц стерео.
+      const MIC_MIMETYPE = 'audio/L16;rate=44100,channels=2';
+      let micStream = null;
+      let micFailed = false;
+      const startMic = () => {
+        if (disposed || micFailed || !micWantedRef.current) return;
+        try {
+          const stream = guacClient.createAudioStream(MIC_MIMETYPE);
+          const recorder = Guacamole.AudioRecorder.getInstance(stream, MIC_MIMETYPE);
+          if (!recorder) {
+            stream.sendEnd();
+            micFailed = true;
+            setMicError(true);
+            return;
+          }
+          micStream = stream;
+          setMicActive(true);
+          recorder.onclose = () => {
+            setMicActive(false);
+            if (!disposed && !micFailed && micWantedRef.current) startMic();
+          };
+          recorder.onerror = () => {
+            // Нет доступа к микрофону или guacd отклонил поток
+            micFailed = true;
+            setMicError(true);
+            setMicActive(false);
+          };
+        } catch {
+          micFailed = true;
+          setMicError(true);
+        }
+      };
+      const stopMic = () => {
+        try { if (micStream) micStream.sendEnd(); } catch { /* уже закрыт */ }
+        micStream = null;
+        setMicActive(false);
+      };
+      micCtlRef.current = {
+        start: startMic,
+        stop: stopMic,
+      };
+
       guacClient.connect(wsQuery);
 
       // Страховка от «вечного Подключения…» (v1.11.6): если за 25 с
@@ -264,6 +341,8 @@ export default function RdpDesktopPage() {
 
     return () => {
       disposed = true;
+      try { micCtlRef.current?.stop(); } catch { /* ok */ }
+      micCtlRef.current = null;
       cleanupRo?.();
       try { keyboard && (keyboard.onkeydown = keyboard.onkeyup = null); } catch { /* ok */ }
       try { guacClient && guacClient.disconnect(); } catch { /* уже отключён */ }
@@ -325,6 +404,32 @@ export default function RdpDesktopPage() {
         actions={
           <>
             <Chip size="small" label={statusText} color={statusColor} variant="outlined" />
+            <Tooltip
+              title={
+                micError
+                  ? 'Микрофон недоступен (разрешение/поддержка) — звук только на приём'
+                  : micActive
+                    ? 'Микрофон включён — нажмите, чтобы выключить'
+                    : 'Микрофон выключен — нажмите, чтобы диктовать на удалённый хост'
+              }
+            >
+              <span>
+                <IconButton
+                  size="small"
+                  disabled={status !== 'open' || micError}
+                  color={micActive ? 'primary' : 'default'}
+                  onClick={() => {
+                    const next = !micWanted;
+                    setMicWanted(next);
+                    micWantedRef.current = next;
+                    if (next) micCtlRef.current?.start();
+                    else micCtlRef.current?.stop();
+                  }}
+                >
+                  {micWanted && !micError ? <MicIcon fontSize="small" /> : <MicOffIcon fontSize="small" />}
+                </IconButton>
+              </span>
+            </Tooltip>
             <Tooltip title="Вставить из буфера в удалённый хост">
               <span>
                 <IconButton size="small" onClick={paste} disabled={status !== 'open'}>

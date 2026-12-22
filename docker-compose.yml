@@ -168,7 +168,7 @@ services:
   # Публичный образ с Docker Hub — watchtower-метку НЕ ставим (не наш
   # GHCR, обновления не требуются), пин версии как у mysql.
   guacd:
-    image: guacamole/guacd:1.5.5
+    image: guacamole/guacd:1.6.0
     restart: unless-stopped
 
   db:
