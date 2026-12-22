@@ -14,11 +14,14 @@ import {
 } from '@mui/material';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import ContentPasteIcon from '@mui/icons-material/ContentPaste';
+import FullscreenIcon from '@mui/icons-material/Fullscreen';
+import FullscreenExitIcon from '@mui/icons-material/FullscreenExit';
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom';
 import Guacamole from 'guacamole-common-js';
 import client from '../api/client';
 import AppDialog from '../components/AppDialog';
 import PageHeader from '../components/PageHeader';
+import useFullscreen from '../hooks/useFullscreen';
 
 /**
  * Браузерный RDP-рабочий стол (v1.11.0): guacamole-common-js ↔ ws
@@ -30,7 +33,13 @@ export default function RdpDesktopPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const boxRef = useRef(null);
+  const rootRef = useRef(null);
   const clientRef = useRef(null);
+  // Полноэкранный режим «как у видео» (v1.11.9): весь контейнер страницы
+  // уходит в fullscreen — шапка с контролами остаётся, рабочий стол
+  // занимает весь экран; пересчёт масштаба/разрешения — через
+  // ResizeObserver ниже, он срабатывает и на вход/выход из fullscreen
+  const { supported: fsSupported, isFullscreen, toggle: toggleFullscreen } = useFullscreen(rootRef);
   const [info, setInfo] = useState(null);
   const [status, setStatus] = useState('connecting'); // connecting|open|closed|error
   const [statusText, setStatusText] = useState('Подключение…');
@@ -224,19 +233,30 @@ export default function RdpDesktopPage() {
       };
       display.onresize = fitScale;
 
-      // Ресайз контейнера → RDP Display Update (guacd 1.5 умеет;
-      // старый хост просто проигнорирует)
+      // Ресайз контейнера (поворот экрана, ресайз окна, вход/выход
+      // из fullscreen) → масштаб пересчитывается СРАЗУ (картинка не
+      // «уезжает» даже до ответа сервера), а RDP Display Update шлём
+      // с дебаунсом: пересогласование разрешения на Windows — тяжёлая
+      // операция (2–4 с чёрного экрана), спамить её на каждый пиксель
+      // непрерывного ресайза нельзя (v1.11.9). Чётные размеры —
+      // часть серверов капризна к нечётным.
+      let sizeTimer = null;
       const ro = new ResizeObserver(() => {
-        try {
-          if (guacClient && box.clientWidth > 0) {
-            guacClient.sendSize(box.clientWidth, box.clientHeight);
-          }
-          fitScale();
-        } catch { /* дисплей ещё не инициализирован */ }
+        fitScale();
+        clearTimeout(sizeTimer);
+        sizeTimer = setTimeout(() => {
+          try {
+            if (guacClient && box.clientWidth > 0) {
+              const w = Math.max(2, Math.floor(box.clientWidth / 2) * 2);
+              const h = Math.max(2, Math.floor(box.clientHeight / 2) * 2);
+              guacClient.sendSize(w, h);
+            }
+          } catch { /* дисплей ещё не инициализирован */ }
+        }, 350);
       });
       ro.observe(box);
 
-      return () => ro.disconnect();
+      return () => { clearTimeout(sizeTimer); ro.disconnect(); };
     };
 
     let cleanupRo;
@@ -276,7 +296,22 @@ export default function RdpDesktopPage() {
   const title = info ? `${info.name} (${info.login}@${info.host})` : 'Рабочий стол';
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 130px)' }}>
+    <Box
+      ref={rootRef}
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: 'calc(100vh - 130px)',
+        // В fullscreen элемент сам становится вьюпортом: отступ под шапку
+        // приложения не нужен — иначе снизу мёртвая полоса; чёрный фон,
+        // чтобы letterbox-полосы вокруг рабочего стола не выглядели дырой
+        '&:fullscreen': {
+          height: '100vh',
+          bgcolor: '#000',
+          p: { xs: 0.5, md: 1 },
+        },
+      }}
+    >
       <PageHeader
         title={title}
         crumbs={(
@@ -294,6 +329,13 @@ export default function RdpDesktopPage() {
                 </IconButton>
               </span>
             </Tooltip>
+            {fsSupported && (
+              <Tooltip title={isFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}>
+                <IconButton size="small" onClick={toggleFullscreen}>
+                  {isFullscreen ? <FullscreenExitIcon fontSize="small" /> : <FullscreenIcon fontSize="small" />}
+                </IconButton>
+              </Tooltip>
+            )}
             {(status === 'closed' || status === 'error') && (
               <Button
                 size="small"

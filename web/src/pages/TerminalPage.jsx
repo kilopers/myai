@@ -14,6 +14,8 @@ import {
 } from '@mui/material';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import ContentPasteIcon from '@mui/icons-material/ContentPaste';
+import FullscreenIcon from '@mui/icons-material/Fullscreen';
+import FullscreenExitIcon from '@mui/icons-material/FullscreenExit';
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -22,6 +24,7 @@ import '@xterm/xterm/css/xterm.css';
 import client from '../api/client';
 import AppDialog from '../components/AppDialog';
 import PageHeader from '../components/PageHeader';
+import useFullscreen from '../hooks/useFullscreen';
 
 /**
  * Браузерный SSH-терминал (v1.10.0): xterm.js ↔ WebSocket /term-ws ↔
@@ -32,7 +35,11 @@ export default function TerminalPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const boxRef = useRef(null);
+  const rootRef = useRef(null);
   const termRef = useRef(null);
+  // Полноэкранный режим «как у видео» (v1.11.9): пересчёт колонок/строк
+  // при входе/выходе делает уже живущий ResizeObserver на контейнере
+  const { supported: fsSupported, isFullscreen, toggle: toggleFullscreen } = useFullscreen(rootRef);
   const wsRef = useRef(null);
   const fitRef = useRef(null);
   const [info, setInfo] = useState(null); // подключение из справочника
@@ -209,7 +216,21 @@ export default function TerminalPage() {
   const title = info ? `${info.name} (${info.login}@${info.host})` : 'Терминал';
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 130px)' }}>
+    <Box
+      ref={rootRef}
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: 'calc(100vh - 130px)',
+        // В fullscreen отступ под шапку приложения не нужен — иначе
+        // снизу мёртвая полоса (v1.11.9)
+        '&:fullscreen': {
+          height: '100vh',
+          bgcolor: '#0d1117',
+          p: { xs: 0.5, md: 1 },
+        },
+      }}
+    >
       <PageHeader
         title={title}
         crumbs={(
@@ -227,6 +248,13 @@ export default function TerminalPage() {
                 </IconButton>
               </span>
             </Tooltip>
+            {fsSupported && (
+              <Tooltip title={isFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}>
+                <IconButton size="small" onClick={toggleFullscreen}>
+                  {isFullscreen ? <FullscreenExitIcon fontSize="small" /> : <FullscreenIcon fontSize="small" />}
+                </IconButton>
+              </Tooltip>
+            )}
             {(status === 'closed' || status === 'error') && (
               <Button
                 size="small"
