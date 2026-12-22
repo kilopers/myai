@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-#[Fillable(['user_id', 'name', 'host', 'port', 'login', 'password', 'private_key', 'key_passphrase', 'note'])]
+#[Fillable(['user_id', 'name', 'host', 'port', 'login', 'password', 'private_key', 'key_passphrase', 'note', 'session_timeout'])]
 class SshConnection extends Model
 {
     /** @use HasFactory<SshConnectionFactory> */

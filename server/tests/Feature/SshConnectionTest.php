@@ -99,6 +99,9 @@ class SshConnectionTest extends TestCase
         $this->assertSame(22, $creds['port']);
         $this->assertSame('deploy', $creds['login']);
         $this->assertSame('topsecret', $creds['password']);
+        // персистентные сессии (v1.12.0): NULL в БД → 0 наружу, id — ключ сессии моста
+        $this->assertSame(0, $creds['session_timeout']);
+        $this->assertSame($conn->id, $creds['connection_id']);
 
         // Повторный redeem — 410
         $this->withHeader('X-Terminal-Token', 'test-token')

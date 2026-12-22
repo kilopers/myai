@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-#[Fillable(['user_id', 'name', 'host', 'port', 'login', 'domain', 'password', 'note'])]
+#[Fillable(['user_id', 'name', 'host', 'port', 'login', 'domain', 'password', 'note', 'session_timeout'])]
 class RdpConnection extends Model
 {
     /** @use HasFactory<RdpConnectionFactory> */

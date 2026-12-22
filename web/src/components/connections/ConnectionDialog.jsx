@@ -22,6 +22,7 @@ import AppDialog from '../AppDialog';
 const emptyForm = {
   name: '', host: '', port: null, login: '', domain: '', password: '', note: '',
   privateKey: null, keyPassphrase: '', clearPassword: false, clearPrivateKey: false,
+  sessionTimeout: '',
 };
 
 /**
@@ -57,6 +58,7 @@ export default function ConnectionDialog({ open, onClose, onSaved, kind, row, pw
       clearPassword: false,
       clearPrivateKey: false,
       note: row.note ?? '',
+      sessionTimeout: row.session_timeout ?? '',
     } : { ...emptyForm, port: isSsh ? 22 : 3389 });
   }, [open, row, isSsh]);
 
@@ -71,6 +73,8 @@ export default function ConnectionDialog({ open, onClose, onSaved, kind, row, pw
         port: Number(form.port) || (isSsh ? 22 : 3389),
         login: form.login.trim(),
         note: form.note.trim() || null,
+        // Пусто/0 — сессия умирает с вкладкой (прежнее поведение)
+        session_timeout: Number(form.sessionTimeout) > 0 ? Number(form.sessionTimeout) : null,
       };
       if (!isSsh) payload.domain = form.domain.trim() || null;
       if (form.password) payload.password = form.password;
@@ -272,6 +276,15 @@ export default function ConnectionDialog({ open, onClose, onSaved, kind, row, pw
           </>
         )}
 
+        <TextField
+          label="Держать сессию, минут"
+          type="number"
+          value={form.sessionTimeout}
+          onChange={(e) => setForm((f) => ({ ...f, sessionTimeout: e.target.value }))}
+          helperText="Пусто/0 — сессия закрывается с вкладкой. Например 60: закрыли браузер и вернулись в течение часа — подключение живое, продолжаете с того же места"
+          slotProps={{ htmlInput: { min: 0, max: 10080 } }}
+          fullWidth
+        />
         <TextField
           label="Заметка"
           value={form.note}

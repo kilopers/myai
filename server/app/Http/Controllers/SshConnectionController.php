@@ -50,6 +50,7 @@ class SshConnectionController extends Controller
             'private_key' => ['nullable', 'string', 'max:16000'],
             'key_passphrase' => ['nullable', 'string', 'max:2000'],
             'note' => ['nullable', 'string', 'max:5000'],
+            'session_timeout' => ['nullable', 'integer', 'min:0', 'max:10080'],
         ]);
 
         $connection = $request->user()->sshConnections()->create($validated);
@@ -74,6 +75,7 @@ class SshConnectionController extends Controller
             'clear_password' => ['sometimes', 'boolean'],
             'clear_private_key' => ['sometimes', 'boolean'],
             'note' => ['nullable', 'string', 'max:5000'],
+            'session_timeout' => ['nullable', 'integer', 'min:0', 'max:10080'],
         ]);
 
         foreach (['password', 'private_key', 'key_passphrase'] as $secret) {
@@ -170,6 +172,8 @@ class SshConnectionController extends Controller
 
             return response()->json([
                 'kind' => 'rdp',
+                'connection_id' => $connection->id,
+                'session_timeout' => $connection->session_timeout ?? 0,
                 'host' => $connection->host,
                 'port' => $connection->port,
                 'login' => $connection->login,
@@ -185,6 +189,8 @@ class SshConnectionController extends Controller
 
         return response()->json([
             'kind' => 'ssh',
+            'connection_id' => $connection->id,
+            'session_timeout' => $connection->session_timeout ?? 0,
             'host' => $connection->host,
             'port' => $connection->port,
             'login' => $connection->login,

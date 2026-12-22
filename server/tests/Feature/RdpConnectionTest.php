@@ -49,6 +49,13 @@ class RdpConnectionTest extends TestCase
 
         // валидация
         $this->actingAs($user)->postJson('/api/rdp-connections', ['name' => 'x'])->assertUnprocessable();
+        $this->actingAs($user)->postJson('/api/rdp-connections', [
+            'name' => 'x', 'host' => 'h', 'login' => 'l', 'session_timeout' => 99999,
+        ])->assertUnprocessable();
+        $ok = $this->actingAs($user)->postJson('/api/rdp-connections', [
+            'name' => 'x', 'host' => 'h', 'login' => 'l', 'session_timeout' => 60,
+        ])->assertCreated()->json('data');
+        $this->assertSame(60, $ok['session_timeout']);
 
         $this->actingAs($user)->deleteJson("/api/rdp-connections/{$conn['id']}")->assertOk();
         $this->assertDatabaseMissing('rdp_connections', ['id' => $conn['id']]);
@@ -77,6 +84,7 @@ class RdpConnectionTest extends TestCase
             'login' => 'admin',
             'domain' => 'CORP',
             'password' => 'topsecret',
+            'session_timeout' => 60,
         ]);
 
         $ticket = $this->actingAs($user)
@@ -96,6 +104,9 @@ class RdpConnectionTest extends TestCase
         $this->assertSame('CORP', $creds['domain']);
         $this->assertSame('topsecret', $creds['password']);
         $this->assertArrayNotHasKey('private_key', $creds);
+        // персистентные сессии (v1.12.0): таймаут и id для ключа сессии моста
+        $this->assertSame(60, $creds['session_timeout']);
+        $this->assertSame($conn->id, $creds['connection_id']);
 
         // одноразовость
         $this->withHeader('X-Terminal-Token', 'test-token')

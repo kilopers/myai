@@ -49,6 +49,7 @@ class RdpConnectionController extends Controller
             'domain' => ['nullable', 'string', 'max:200'],
             'password' => ['nullable', 'string', 'max:2000'],
             'note' => ['nullable', 'string', 'max:5000'],
+            'session_timeout' => ['nullable', 'integer', 'min:0', 'max:10080'],
         ]);
 
         $connection = $request->user()->rdpConnections()->create($validated);
@@ -78,6 +79,7 @@ class RdpConnectionController extends Controller
             'password' => ['nullable', 'string', 'max:2000'],
             'clear_password' => ['sometimes', 'boolean'],
             'note' => ['nullable', 'string', 'max:5000'],
+            'session_timeout' => ['nullable', 'integer', 'min:0', 'max:10080'],
         ]);
 
         if (($validated['password'] ?? null) === null) {
