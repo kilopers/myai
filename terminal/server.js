@@ -654,15 +654,22 @@ function createRdpSession(key, creds, geometry, onReady) {
     // переадресация записи звука (политика Remote audio recording).
     'enable-audio-input': 'true',
     // Пересогласование разрешения удалённого рабочего стола при ресайзе/
-    // повороте экрана клиента — канал Display Update (RDP 8.1+, Windows
-    // 8.1+/2012R2+ умеет, xrdp — нет). ВАЖНО: без этого значения guacd
-    // ставит resize_method=GUAC_RESIZE_NONE и даже не поднимает disp-канал
-    // (FreeRDP_SupportDisplayControl=false) — size-инструкции браузера
-    // доходили до guacd, но были no-op: после поворота планшета рабочий
-    // стол оставался «портретной» полосой по центру экрана (v1.13.1).
-    // Выбран display-update, а не reconnect: reconnect рвал бы RDP-сессию
-    // на каждый поворот, что для персистентных сессий v1.12.0 неприемлемо.
-    'resize-method': 'display-update',
+    // повороте экрана клиента (v1.13.1+). ВАЖНО: без resize-method guacd
+    // ставит resize_method=GUAC_RESIZE_NONE и size-инструкции браузера —
+    // no-op: после поворота планшета стол оставался «портретной» полосой.
+    // Выбран reconnect, а НЕ display-update (v1.13.2): в guacamole/guacd:1.6.0
+    // вшит FreeRDP 2.11.7, где gdi_resize() НЕ вызывает EndPaint (это появилось
+    // только в FreeRDP 3.8, PR FreeRDP#10488) — подтверждение ресайса от
+    // Windows при непрерывном GFX-потоке кадров приходит mid-frame, когда
+    // контекст отрисовки открыт, и guacd умирает по GUAC_ASSERT в
+    // guac_rdp_gdi_desktop_resize (gdi.c:169) — «ошибка туннеля» у клиента
+    // на каждый поворот. В master апстрима та же логика — лечится только
+    // сборкой guacd с FreeRDP 3.8+ (форк образа — отдельный проект).
+    // reconnect — штатный режим guacd: внутреннее переподключение FreeRDP
+    // с новыми width/height, guacamole-пользователи (holder+join) остаются
+    // присоединёнными (внешний цикл в guac_rdp_client_thread), Windows-сессия
+    // на хосте продолжается — цена 2-4с чёрного экрана на поворот.
+    'resize-method': 'reconnect',
     width: String(geometry.width),
     height: String(geometry.height),
     dpi: String(geometry.dpi),

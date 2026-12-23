@@ -109,6 +109,9 @@ export default function RdpDesktopPage() {
     let mouse = null;
     let touch = null;
     let errorShown = false; // текст ошибки не затирать при закрытии туннеля
+    // Разовая синхронизация размера при OPEN туннеля — реализация
+    // появляется позже вместе с ResizeObserver-логикой (v1.13.2)
+    const syncSizeRef = { current: null };
 
     const start = async () => {
       let ticket;
@@ -148,6 +151,9 @@ export default function RdpDesktopPage() {
           setStatus('open');
           setStatusText('Подключено');
           if (micWantedRef.current) startMic();
+          // Поворот/ресайз во время установки соединения: до OPEN sendSize
+          // отбрасывался — разово сверяем размер (v1.13.2)
+          syncSizeRef.current?.();
         } else if (st === Guacamole.Tunnel.State.UNSTABLE) {
           setStatus('connecting');
           setStatusText('Соединение нестабильно…');
@@ -312,24 +318,38 @@ export default function RdpDesktopPage() {
 
       // Ресайз контейнера (поворот экрана, ресайз окна, вход/выход
       // из fullscreen) → масштаб пересчитывается СРАЗУ (картинка не
-      // «уезжает» даже до ответа сервера), а RDP Display Update шлём
-      // с дебаунсом: пересогласование разрешения на Windows — тяжёлая
-      // операция (2–4 с чёрного экрана), спамить её на каждый пиксель
-      // непрерывного ресайза нельзя (v1.11.9). Чётные размеры —
-      // часть серверов капризна к нечётным.
+      // «уезжает» даже до ответа сервера), а sendSize шлём с дебаунсом:
+      // пересогласование разрешения на Windows — тяжёлая операция
+      // (v1.13.2 — resize-method=reconnect: ВНУТРЕННЕЕ переподключение
+      // FreeRDP в guacd, 2–4 с чёрного экрана), спамить ею на каждый
+      // пиксель непрерывного ресайза нельзя. Чётные размеры — часть
+      // серверов капризна к нечётным. Гейт 64px по обеим осям отсеивает
+      // мелкий шум (появление/скрытие URL-строки мобильного браузера,
+      // погрешности масштабирования) — иначе каждый чих стоил бы
+      // полного переподключения RDP.
       let sizeTimer = null;
+      let lastSentW = width;
+      let lastSentH = height;
+      const sendCurrentSize = () => {
+        try {
+          if (!guacClient || !box.clientWidth) return;
+          const w = Math.max(2, Math.floor(box.clientWidth / 2) * 2);
+          const h = Math.max(2, Math.floor(box.clientHeight / 2) * 2);
+          if (Math.abs(w - lastSentW) < 64 && Math.abs(h - lastSentH) < 64) return;
+          // Туннель не OPEN — sendSize внутри клиента молча отбросится;
+          // не помечаем размер отправленным, иначе поворот «на лету»
+          // во время подключения потерялся бы навсегда
+          if (tunnel.state !== Guacamole.Tunnel.State.OPEN) return;
+          lastSentW = w;
+          lastSentH = h;
+          guacClient.sendSize(w, h);
+        } catch { /* дисплей ещё не инициализирован */ }
+      };
+      syncSizeRef.current = sendCurrentSize;
       const ro = new ResizeObserver(() => {
         fitScale();
         clearTimeout(sizeTimer);
-        sizeTimer = setTimeout(() => {
-          try {
-            if (guacClient && box.clientWidth > 0) {
-              const w = Math.max(2, Math.floor(box.clientWidth / 2) * 2);
-              const h = Math.max(2, Math.floor(box.clientHeight / 2) * 2);
-              guacClient.sendSize(w, h);
-            }
-          } catch { /* дисплей ещё не инициализирован */ }
-        }, 350);
+        sizeTimer = setTimeout(sendCurrentSize, 700);
       });
       ro.observe(box);
 
