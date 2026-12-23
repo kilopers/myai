@@ -653,6 +653,16 @@ function createRdpSession(key, creds, geometry, onReady) {
     // регрессия исправлена. На Windows-хосте должна быть разрешена
     // переадресация записи звука (политика Remote audio recording).
     'enable-audio-input': 'true',
+    // Пересогласование разрешения удалённого рабочего стола при ресайзе/
+    // повороте экрана клиента — канал Display Update (RDP 8.1+, Windows
+    // 8.1+/2012R2+ умеет, xrdp — нет). ВАЖНО: без этого значения guacd
+    // ставит resize_method=GUAC_RESIZE_NONE и даже не поднимает disp-канал
+    // (FreeRDP_SupportDisplayControl=false) — size-инструкции браузера
+    // доходили до guacd, но были no-op: после поворота планшета рабочий
+    // стол оставался «портретной» полосой по центру экрана (v1.13.1).
+    // Выбран display-update, а не reconnect: reconnect рвал бы RDP-сессию
+    // на каждый поворот, что для персистентных сессий v1.12.0 неприемлемо.
+    'resize-method': 'display-update',
     width: String(geometry.width),
     height: String(geometry.height),
     dpi: String(geometry.dpi),
